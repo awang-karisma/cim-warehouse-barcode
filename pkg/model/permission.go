@@ -31,6 +31,12 @@ const (
 	PermAccurateAccountCreate Permission = "accurate_account:create"
 	PermAccurateAccountUpdate Permission = "accurate_account:update"
 	PermAccurateAccountDelete Permission = "accurate_account:delete"
+	// Warehouse receiving logs.
+	PermReceivingRead   Permission = "receiving:read"
+	PermReceivingWrite  Permission = "receiving:write"
+	PermReceivingReview Permission = "receiving:review"
+	PermReceivingSubmit Permission = "receiving:submit"
+
 	// User management (admin)
 	PermUserRead   Permission = "user:read"
 	PermUserCreate Permission = "user:create" // approve guest
@@ -53,6 +59,7 @@ var AllPermissions = []Permission{
 	PermPresetRead, PermPresetCreate, PermPresetUpdate, PermPresetDelete,
 	PermAccurateRead, PermAccurateCreate, PermAccurateUpdate, PermAccurateDelete,
 	PermAccurateAccountRead, PermAccurateAccountCreate, PermAccurateAccountUpdate, PermAccurateAccountDelete,
+	PermReceivingRead, PermReceivingWrite, PermReceivingReview, PermReceivingSubmit,
 	PermUserRead, PermUserCreate, PermUserUpdate, PermUserDelete,
 	PermRoleRead, PermRoleCreate, PermRoleUpdate, PermRoleDelete,
 	PermSystemRead,

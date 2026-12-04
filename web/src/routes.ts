@@ -8,6 +8,7 @@ export const ROUTES = {
   stockOpnameOrders: "/barcode/stock-opname-orders",
   stockOpnameResults: "/barcode/stock-opname-results",
   accurate: "/accurate",
+  receiving: "/receiving",
   users: "/admin/users",
   roles: "/admin/roles",
   rbacTemplate: "/admin/rbac-template",

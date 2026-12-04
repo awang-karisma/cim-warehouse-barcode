@@ -730,7 +730,21 @@ func (c *Client) PostTenant(ctx context.Context, session *TenantSession, path st
 		return nil, fmt.Errorf("tenant endpoint returned status %d", res.StatusCode)
 	}
 
-	return io.ReadAll(res.Body)
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	// A successful HTTP status can still contain the tenant's same-host login
+	// form after session expiry. Arbitrary HTML is not expiry evidence.
+	if form, formErr := ExtractForm(bytes.NewReader(body), "j_username"); formErr == nil {
+		if _, ok := form.Fields["j_password"]; ok {
+			action, parseErr := req.URL.Parse(form.Action)
+			if parseErr == nil && action.Host == req.URL.Host && action.Path == "/auth.do" {
+				return nil, ErrSessionExpired
+			}
+		}
+	}
+	return body, nil
 }
 
 func validateHost(hostStr string) error {

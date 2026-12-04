@@ -72,6 +72,7 @@ export const dict = {
     "stockOpnameOrders": "Stock Opname Orders",
     "stockOpnameResults": "Stock Opname Results",
     "accurateAccount": "Accurate Online",
+    "receiving": "Warehouse Receiving",
     "syncManager": "Sync Manager",
     "search": "Search",
     "settings": "Settings",

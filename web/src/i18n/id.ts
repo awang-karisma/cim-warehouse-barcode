@@ -71,6 +71,7 @@ export const dict: RawDictionary = {
     "stockOpnameOrders": "Perintah Stok Opname",
     "stockOpnameResults": "Hasil Stok Opname",
     "accurateAccount": "Accurate Online",
+    "receiving": "Penerimaan Gudang",
     "syncManager": "Manajer Sinkronisasi",
     "search": "Pencarian",
     "settings": "Pengaturan",

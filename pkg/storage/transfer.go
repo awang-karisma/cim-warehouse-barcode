@@ -89,6 +89,21 @@ func importSQLiteIfEligible(ctx context.Context, target *sql.DB, sqlitePath stri
 			return fmt.Errorf("copy %s: %w", table, err)
 		}
 	}
+	var receivingSeeded bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_markers WHERE name='receiving_permissions_v1')`).Scan(&receivingSeeded); err != nil {
+		return err
+	}
+	if !receivingSeeded {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) SELECT id,p FROM roles CROSS JOIN unnest(ARRAY['receiving:read','receiving:write','receiving:review','receiving:submit']) p WHERE name='admin' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) SELECT id,p FROM roles CROSS JOIN unnest(ARRAY['receiving:read','receiving:write','receiving:review']) p WHERE name='user' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO migration_markers(name) VALUES('receiving_permissions_v1')`); err != nil {
+			return err
+		}
+	}
 	for _, table := range tables {
 		if !containsColumn(columnsByTable[table], "id") {
 			continue
@@ -196,7 +211,7 @@ func postgresHasBusinessData(ctx context.Context, conn *sql.Conn, tables []strin
 		return false, err
 	}
 	var permissionCount int
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM role_permissions`).Scan(&permissionCount); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id WHERE NOT ((r.name='admin' AND rp.permission IN ('receiving:read','receiving:write','receiving:review','receiving:submit')) OR (r.name='user' AND rp.permission IN ('receiving:read','receiving:write','receiving:review')))`).Scan(&permissionCount); err != nil {
 		return false, err
 	}
 	return customRoles != 0 || permissionCount > 32, nil

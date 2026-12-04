@@ -52,8 +52,8 @@ import {
   IconShieldCheck,
 } from '@tabler/icons-solidjs';
 
-type Verb = 'read' | 'create' | 'update' | 'delete';
-const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete'];
+type Verb = 'read' | 'create' | 'update' | 'delete' | 'write' | 'review' | 'submit';
+const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete', 'write', 'review', 'submit'];
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
@@ -83,6 +83,12 @@ export const RoleManagement: Component = () => {
         return t('roleManagement.update');
       case 'delete':
         return t('roleManagement.delete');
+      case 'write':
+        return 'Write';
+      case 'review':
+        return 'Review';
+      case 'submit':
+        return 'Submit';
     }
   };
 

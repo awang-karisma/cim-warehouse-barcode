@@ -15,6 +15,13 @@ import type {
   PageDesignsResponse,
   LabelLayoutPreset,
   LabelLayoutPresetsResponse,
+  ReceivingLog,
+  ReceivingDraftInput,
+  ReceivingAccount,
+  ReceivingOption,
+  ReceivingVendor,
+  ReceivingWarehouse,
+  ReceivingItem,
 } from './types';
 
 export class ApiError extends Error {
@@ -196,6 +203,21 @@ export const getAccurateSourceDocuments = (
 
 export const getAccurateSourceDocumentItems = (source: string, id: number | string, accountId?: number) =>
   apiFetch<AccurateNormalizedItem[]>(`/api/v1/accurate/sources/${encodeURIComponent(source)}/documents/${encodeURIComponent(id)}/items${accountId ? `?accountId=${accountId}` : ''}`);
+
+// Warehouse receiving log workflow. Submit is never retried by this client.
+export const listReceivingLogs = (page = 1) => apiFetch<{ items: ReceivingLog[]; has_more: boolean }>(`/api/v1/receiving-logs${qs({ page })}`);
+export const getReceivingLog = (id: number) => apiFetch<ReceivingLog>(`/api/v1/receiving-logs/${id}`);
+export const createReceivingLog = (account_id: number, database_id: number, draft: ReceivingDraftInput) => apiFetch<ReceivingLog>('/api/v1/receiving-logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_id, database_id, ...draft }) });
+export const updateReceivingLog = (id: number, revision: number, draft: ReceivingDraftInput) => apiFetch<ReceivingLog>(`/api/v1/receiving-logs/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, ...draft }) });
+export const reviewReceivingLog = (id: number, revision: number) => apiFetch<ReceivingLog>(`/api/v1/receiving-logs/${id}/review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision }) });
+export const submitReceivingLog = (id: number, revision: number) => apiFetch<ReceivingLog>(`/api/v1/receiving-logs/${id}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision }) });
+export const reconcileReceivingLog = (id: number, revision: number) => apiFetch<ReceivingLog>(`/api/v1/receiving-logs/${id}/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision }) });
+export const listReceivingAccounts = () => apiFetch<{ items: ReceivingAccount[] }>('/api/v1/receiving/accounts');
+const receivingLookup = (path: string, account_id: number, database_id: number, q = '', page = 1) => `${path}${qs({ account_id, database_id, q, page })}`;
+export const getReceivingOptions = (account_id: number, database_id: number) => apiFetch<{ items: ReceivingOption[] }>(receivingLookup('/api/v1/receiving/options', account_id, database_id));
+export const searchReceivingVendors = (account_id: number, database_id: number, q = '', page = 1) => apiFetch<{ items: ReceivingVendor[]; has_more: boolean }>(receivingLookup('/api/v1/receiving/vendors', account_id, database_id, q, page));
+export const searchReceivingWarehouses = (account_id: number, database_id: number, q = '', page = 1) => apiFetch<{ items: ReceivingWarehouse[]; has_more: boolean }>(receivingLookup('/api/v1/receiving/warehouses', account_id, database_id, q, page));
+export const searchReceivingItems = (account_id: number, database_id: number, q = '', page = 1) => apiFetch<{ items: ReceivingItem[]; has_more: boolean }>(receivingLookup('/api/v1/receiving/items', account_id, database_id, q, page));
 
 // Page Designs CRUD
 export const getPageDesigns = () =>

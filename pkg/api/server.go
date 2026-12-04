@@ -463,6 +463,7 @@ func (s *Server) registerOperations() {
 		Tags:        []string{"accurate"},
 		Metadata:    map[string]any{"permission": string(model.PermAccurateRead)},
 	}, s.handleAccurateSourceDocumentItems)
+	s.registerReceivingOperations()
 }
 
 // clearSessionCookie expires the warehouse_session cookie.

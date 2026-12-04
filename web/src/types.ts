@@ -77,6 +77,16 @@ export interface AccurateAccount {
   database?: AccurateDatabase;
 }
 
+export type ReceivingStatus = 'draft' | 'reviewed' | 'submitting' | 'submitted' | 'submit_unknown' | 'submit_failed';
+export interface ReceivingLine { accurate_item_id: number; item_no: string; item_name: string; unit_name: string; expected_qty: number | null; carton_count: number; piece_count: number; received_qty: number; label_copies: number; notes: string; }
+export interface ReceivingDraftInput { vendor_id: number; vendor_no: string; supplier_name: string; warehouse_id: number; warehouse_name: string; type_auto_number: number; surat_jalan_no: string; receive_date: string; is_sample: boolean; notes: string; lines: ReceivingLine[]; }
+export interface ReceivingLog extends ReceivingDraftInput { id: number; account_id: number; database_id: number; account_name: string; database_alias: string; status: ReceivingStatus; revision: number; accurate_receipt_id: number; accurate_receipt_number: string; submit_error: string; created_by: string; reviewed_by: string; submitted_by: string; reviewed_at?: string; submitted_at?: string; created_at: string; updated_at: string; }
+export interface ReceivingAccount { id: number; name: string; database_id: number; database_alias: string; connected: boolean; }
+export interface ReceivingOption { id: number; name: string; }
+export interface ReceivingVendor { id: number; no: string; name: string; }
+export interface ReceivingWarehouse { id: number; name: string; }
+export interface ReceivingItem { id: number; no: string; name: string; unit_name: string; }
+
 export interface AccuratePagination {
   page: number;
   pageCount: number;

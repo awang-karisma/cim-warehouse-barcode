@@ -30,8 +30,8 @@ import {
   IconTrash,
 } from '@tabler/icons-solidjs';
 
-type Verb = 'read' | 'create' | 'update' | 'delete';
-const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete'];
+type Verb = 'read' | 'create' | 'update' | 'delete' | 'write' | 'review' | 'submit';
+const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete', 'write', 'review', 'submit'];
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -100,6 +100,12 @@ export const RBACTemplate: Component = () => {
         return <IconPlus class="size-3.5" />;
       case 'update':
         return <IconPencil class="size-3.5" />;
+      case 'write':
+        return <IconPencil class="size-3.5" />;
+      case 'review':
+        return <IconEye class="size-3.5" />;
+      case 'submit':
+        return <IconPlus class="size-3.5" />;
       case 'delete':
         return <IconTrash class="size-3.5" />;
     }
@@ -188,7 +194,7 @@ export const RBACTemplate: Component = () => {
             <CardTitle class="text-base font-semibold">{t('rbacTemplate.permissionDemo')}</CardTitle>
           </div>
           <CardDescription class="text-xs">
-            Demonstrates both <strong>conditional hiding</strong> and <strong>disabled-fallback</strong> patterns for all 6 domain resources.
+            Demonstrates conditional hiding and disabled fallbacks for every domain resource and its supported verbs.
           </CardDescription>
         </CardHeader>
         <CardContent class="p-4 space-y-6">

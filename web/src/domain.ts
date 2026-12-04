@@ -23,6 +23,7 @@ export const PERMISSION_RESOURCES = {
   preset: { label: 'Label Presets', verbs: ['read', 'create', 'update', 'delete'] },
   accurate: { label: 'Accurate Online', verbs: ['read', 'create', 'update', 'delete'] },
 	accurate_account: { label: 'Accurate Accounts', verbs: ['read', 'create', 'update', 'delete'] },
+  receiving: { label: 'Warehouse Receiving', verbs: ['read', 'write', 'review', 'submit'] },
   user: { label: 'User Management', verbs: ['read', 'create', 'update', 'delete'] },
   role: { label: 'Role Management', verbs: ['read', 'create', 'update', 'delete'] },
   system: { label: 'System', verbs: ['read'] },
