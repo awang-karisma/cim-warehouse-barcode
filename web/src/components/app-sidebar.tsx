@@ -108,6 +108,7 @@ export const AppSidebar: Component = () => {
   const canManageUsers = createMemo(() => auth.hasPermission('user:read'));
   const canManageRoles = createMemo(() => auth.hasPermission('role:read'));
   const canViewReceiving = createMemo(() => auth.hasPermission('receiving:read'));
+  const canViewOpname = createMemo(() => auth.hasPermission('opname:read'));
 	const canViewAccurate = createMemo(() => auth.hasPermission('accurate_account:read'));
 
   const adminItems = createMemo<NavItem[]>(() => {
@@ -126,6 +127,7 @@ export const AppSidebar: Component = () => {
         { href: ROUTES.purchaseOrders, label: t('nav.purchaseOrders'), icon: IconFileInvoice },
         { href: ROUTES.receiveItems, label: t('nav.receiveItems'), icon: IconPackageImport },
         ...(canViewReceiving() ? [{ href: ROUTES.receiving, label: t('nav.receiving'), icon: IconPackage }] : []),
+        ...(canViewOpname() ? [{ href: ROUTES.opname, label: t('nav.opname'), icon: IconClipboardCheck }] : []),
         { href: ROUTES.salesOrders, label: t('nav.salesOrders'), icon: IconShoppingCart },
         { href: ROUTES.deliveryOrders, label: t('nav.deliveryOrders'), icon: IconTruckDelivery },
         { href: ROUTES.stockOpnameOrders, label: t('nav.stockOpnameOrders'), icon: IconClipboardList },

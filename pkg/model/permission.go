@@ -37,6 +37,12 @@ const (
 	PermReceivingReview Permission = "receiving:review"
 	PermReceivingSubmit Permission = "receiving:submit"
 
+	// Stock opname sessions.
+	PermOpnameRead   Permission = "opname:read"
+	PermOpnameWrite  Permission = "opname:write"
+	PermOpnameReview Permission = "opname:review"
+	PermOpnameExport Permission = "opname:export"
+
 	// User management (admin)
 	PermUserRead   Permission = "user:read"
 	PermUserCreate Permission = "user:create" // approve guest
@@ -60,6 +66,7 @@ var AllPermissions = []Permission{
 	PermAccurateRead, PermAccurateCreate, PermAccurateUpdate, PermAccurateDelete,
 	PermAccurateAccountRead, PermAccurateAccountCreate, PermAccurateAccountUpdate, PermAccurateAccountDelete,
 	PermReceivingRead, PermReceivingWrite, PermReceivingReview, PermReceivingSubmit,
+	PermOpnameRead, PermOpnameWrite, PermOpnameReview, PermOpnameExport,
 	PermUserRead, PermUserCreate, PermUserUpdate, PermUserDelete,
 	PermRoleRead, PermRoleCreate, PermRoleUpdate, PermRoleDelete,
 	PermSystemRead,

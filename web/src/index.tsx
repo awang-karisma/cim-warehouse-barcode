@@ -18,6 +18,7 @@ import { StockOpnameOrders } from './pages/StockOpnameOrders';
 import { StockOpnameResults } from './pages/StockOpnameResults';
 import { Privacy } from './pages/Privacy';
 import { Receiving } from './pages/Receiving';
+import { Opname } from './pages/Opname';
 import { Terms } from './pages/Terms';
 import { UserManagement } from './pages/UserManagement';
 import { RoleManagement } from './pages/RoleManagement';
@@ -49,6 +50,7 @@ if (root) {
                 <Route path={ROUTES.stockOpnameResults} component={StockOpnameResults} />
                 <Route path={ROUTES.accurate} component={AccurateAccount} />
                 <Route path={ROUTES.receiving} component={Receiving} />
+                <Route path={ROUTES.opname} component={Opname} />
                 <Route path={ROUTES.users} component={UserManagement} />
                 <Route path={ROUTES.roles} component={RoleManagement} />
                 <Route path={ROUTES.rbacTemplate} component={RBACTemplate} />

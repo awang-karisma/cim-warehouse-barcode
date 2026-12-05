@@ -46,7 +46,7 @@ A self-hosted, single-binary internal workstation purpose-built around Indonesia
 ## Evidence on Hand
 
 - **Working application:** Full Go backend (`cmd/barcode-server`, `pkg/`) and SolidJS SPA (`web/src/`) with built-in paper/thermal presets (`web/src/stores/barcodeConfig.ts`), 6 Accurate document workspaces, `/receiving`, `/accurate`, `/admin/users`, `/admin/roles`, and `/admin/rbac-template`.
-- **Architecture & protocol docs:** `docs/architecture.md`, `docs/barcode-printing.md`, `docs/accurate-integration.md`, `docs/accurate-web-write-protocol.md`, `docs/security-rbac.md`, `docs/api-reference.md`, and `docs/warehouse-scan-improvement-index.md`.
+- **Architecture & protocol docs:** `docs/architecture.md`, `docs/barcode-printing.md`, `docs/accurate-integration.md`, `docs/accurate-web-write-protocol.md`, `docs/security-rbac.md`, `docs/api-reference.md`, and `docs/plan/warehouse-scan-improvement-index.md`.
 - **Absences not to fabricate:** No external customer testimonials, third-party SaaS pricing, public marketing benchmarks, or custom brand logo image files exist in the repository.
 
 ## Product Principles

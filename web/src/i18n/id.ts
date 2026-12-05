@@ -72,6 +72,7 @@ export const dict: RawDictionary = {
     "stockOpnameResults": "Hasil Stok Opname",
     "accurateAccount": "Accurate Online",
     "receiving": "Penerimaan Gudang",
+    "opname": "Stok Opname",
     "syncManager": "Manajer Sinkronisasi",
     "search": "Pencarian",
     "settings": "Pengaturan",
@@ -584,6 +585,98 @@ export const dict: RawDictionary = {
         "subtitle": "Pilih hasil stok opname, periksa daftar barang disesuaikan, sesuaikan nama label atau jumlah cetak, lalu cetak lembar barcode.",
         "searchPlaceholder": "Filter menurut nomor hasil opname atau keterangan..."
       }
+    }
+  },
+  "opname": {
+    "title": "Stok Opname",
+    "subtitle": "Scan barcode dengan cache stok gudang Accurate, lacak selisih & catatan, dan ekspor Excel untuk impor Accurate.",
+    "accessDeniedTitle": "Akses ditolak",
+    "accessDeniedDesc": "Anda memerlukan izin opname:read untuk membuka Stok Opname.",
+    "soundOn": "Suara Aktif",
+    "soundOff": "Senyap",
+    "newSession": "Sesi Opname Baru",
+    "sessionsHeading": "Daftar Sesi Opname",
+    "noSessions": "Belum ada sesi opname.",
+    "createTitle": "Mulai Sesi Stok Opname",
+    "createDesc": "Muat daftar barang dari Perintah Stok Opname (disarankan) atau mulai scan kosong per gudang.",
+    "accountLabel": "Akun & Database Accurate",
+    "selectAccountPlaceholder": "Pilih akun Accurate yang terhubung",
+    "disconnected": "hubungkan dulu",
+    "startModeLabel": "Metode Mulai",
+    "modeOrder": "Perintah Stok Opname",
+    "modeWarehouse": "Scan Kosong Gudang",
+    "orderLabel": "Perintah Stok Opname",
+    "selectOrderPlaceholder": "Pilih Perintah Stok Opname",
+    "warehouseLabel": "Gudang",
+    "selectWarehousePlaceholder": "Pilih gudang yang diizinkan",
+    "restrictedBadge": "Dibatasi",
+    "manageWarehouseScopes": "Atur Pembatasan Gudang",
+    "scopeEditorTitle": "Gudang yang Diizinkan untuk Akun Ini",
+    "scopeEditorHint": "Kosongkan semua untuk mengizinkan seluruh gudang aktif",
+    "notesLabel": "Catatan Sesi",
+    "notesPlaceholder": "Catatan shift atau rak (opsional)",
+    "blindModeCreateLabel": "Mode Blind (sembunyikan stok Accurate & selisih dari petugas hitung)",
+    "startButton": "Mulai Sesi Opname",
+    "blindOn": "Mode Blind",
+    "blindOff": "Stok Live Terlihat",
+    "lockHeld": "Kunci dipegang",
+    "lockedBy": "Dikunci oleh",
+    "takeOver": "Ambil Alih",
+    "revealStock": "Tampilkan Stok",
+    "enableBlind": "Aktifkan Mode Blind",
+    "refreshStock": "Perbarui Stok",
+    "markCompleted": "Tandai Selesai",
+    "reopenSession": "Buka Kembali",
+    "exportFull": "Ekspor Excel (Penuh)",
+    "exportIncremental": "Ekspor Baru/Selisih",
+    "scanPlaceholder": "Scan barcode atau ketik Kode / Nama Barang... (Enter = cocok persis)",
+    "readOnlyScanHint": "Sesi hanya-baca — ambil alih kunci atau buka kembali untuk scan.",
+    "scanAddBtn": "Tambah",
+    "filterPlaceholder": "Filter tabel berdasarkan kode, nama, atau catatan...",
+    "emptyLines": "Tidak ada barang pada filter ini. Scan barcode di atas untuk mulai.",
+    "lineNotePlaceholder": "Catatan telusur (mis. SJ manual #042)...",
+    "serialBatchBtn": "SN / Batch",
+    "pageInfo": "Halaman {{page}} dari {{total}} ({{count}} barang)",
+    "tabs": {
+      "all": "Semua",
+      "counted": "Sudah Hitung",
+      "uncounted": "Belum Scan",
+      "shortage": "Kurang",
+      "overage": "Lebih",
+      "matched": "Cocok"
+    },
+    "cols": {
+      "item": "Barang",
+      "unit": "Satuan",
+      "counted": "Qty Fisik",
+      "bookStock": "Stok Accurate",
+      "variance": "Selisih",
+      "notes": "Catatan / Telusur",
+      "actions": "Rincian"
+    },
+    "scan": {
+      "ambiguousHint": "Ditemukan beberapa barang — gunakan Panah Atas/Bawah lalu Enter untuk memilih.",
+      "notFound": "Barang tidak ditemukan di Accurate"
+    },
+    "serialDrawer": {
+      "snTitle": "Nomor Seri (Alat Medis)",
+      "batchTitle": "Nomor Produksi / Batch (Reagen & Habis Pakai)",
+      "inAccurate": "Di Accurate",
+      "scanPlaceholder": "Scan atau ketik No. Seri / Batch lalu Enter...",
+      "addBtn": "Tambah",
+      "syncQty": "Samakan Qty Fisik dengan total No. Seri/Batch"
+    },
+    "export": {
+      "emptyFull": "Belum ada barang terhitung (> 0) untuk diekspor.",
+      "emptyIncremental": "Tidak ada perubahan kuantitas baru sejak ekspor terakhir.",
+      "warningTitle": "Peringatan SN/Batch Sebelum Impor Accurate",
+      "rows": "baris",
+      "downloadAnyway": "Tetap Unduh Excel"
+    },
+    "errors": {
+      "connectAccount": "Pilih akun dan database Accurate yang terhubung terlebih dahulu.",
+      "selectOrder": "Pilih Perintah Stok Opname terlebih dahulu.",
+      "selectWarehouse": "Pilih gudang terlebih dahulu."
     }
   }
 };

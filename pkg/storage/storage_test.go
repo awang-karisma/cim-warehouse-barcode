@@ -69,6 +69,9 @@ func TestMigrate(t *testing.T) {
 		string(model.PermReceivingRead),
 		string(model.PermReceivingWrite),
 		string(model.PermReceivingReview),
+		string(model.PermOpnameRead),
+		string(model.PermOpnameWrite),
+		string(model.PermOpnameExport),
 	}
 	if len(userPerms) != len(expectedUserPerms) {
 		t.Errorf("expected %d user permissions, got %d: %v", len(expectedUserPerms), len(userPerms), userPerms)

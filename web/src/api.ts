@@ -21,6 +21,17 @@ import type {
   ReceivingOption,
   ReceivingVendor,
   ReceivingWarehouse,
+  OpnameAccount,
+  OpnameWarehouse,
+  OpnameWarehouseScope,
+  OpnameOrderSummary,
+  OpnameItemCandidate,
+  OpnameSession,
+  OpnameLine,
+  OpnameLineSerial,
+  OpnameScanResponse,
+  OpnameExportPreview,
+  OpnameAccurateSerial,
   ReceivingItem,
 } from './types';
 
@@ -262,3 +273,144 @@ export const updateLabelLayoutPreset = (id: number, preset: Pick<LabelLayoutPres
 
 export const deleteLabelLayoutPreset = (id: number) =>
   apiFetch<{ status: string }>(`/api/v1/label-layout-presets/${id}`, { method: 'DELETE' });
+
+// Stock Opname API helpers
+const opnameLockKey = (sessionId: number) => `opname_lock_token_${sessionId}`;
+export const getOpnameLockToken = (sessionId: number): string => {
+  try {
+    return sessionStorage.getItem(opnameLockKey(sessionId)) ?? '';
+  } catch {
+    return '';
+  }
+};
+export const setOpnameLockToken = (sessionId: number, token: string): void => {
+  try {
+    if (token) {
+      sessionStorage.setItem(opnameLockKey(sessionId), token);
+    } else {
+      sessionStorage.removeItem(opnameLockKey(sessionId));
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+const opnameHeaders = (sessionId?: number): Record<string, string> => {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (sessionId) {
+    const tok = getOpnameLockToken(sessionId);
+    if (tok) h['X-Opname-Lock-Token'] = tok;
+  }
+  return h;
+};
+
+const withQuery = (path: string, params?: Record<string, string | number | boolean | undefined>) => {
+  const query = qs(params);
+  return query ? `${path}?${query}` : path;
+};
+export const listOpnameAccounts = () =>
+  apiFetch<{ items: OpnameAccount[] }>('/api/v1/opname/accounts');
+
+export const listOpnameWarehouses = (account_id: number, database_id: number, q = '', page = 1) =>
+  apiFetch<{ items: OpnameWarehouse[]; restricted: boolean; has_more: boolean }>(withQuery('/api/v1/opname/warehouses', { account_id, database_id, q, page }));
+
+export const getOpnameWarehouseScopes = (account_id: number, database_id: number) =>
+  apiFetch<{ items: OpnameWarehouseScope[] }>(withQuery('/api/v1/opname/warehouse-scopes', { account_id, database_id }));
+
+export const setOpnameWarehouseScopes = (account_id: number, database_id: number, scopes: OpnameWarehouseScope[]) =>
+  apiFetch<{ items: OpnameWarehouseScope[] }>('/api/v1/opname/warehouse-scopes', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account_id, database_id, scopes }),
+  });
+
+export const listOpnameOrders = (account_id: number, database_id: number, q = '', page = 1) =>
+  apiFetch<{ items: OpnameOrderSummary[]; has_more: boolean }>(withQuery('/api/v1/opname/orders', { account_id, database_id, q, page }));
+
+export const searchOpnameItems = (account_id: number, database_id: number, q = '', page = 1) =>
+  apiFetch<{ items: OpnameItemCandidate[]; has_more: boolean }>(withQuery('/api/v1/opname/items', { account_id, database_id, q, page }));
+
+export const listOpnameSessions = (page = 1) =>
+  apiFetch<{ items: OpnameSession[]; has_more: boolean }>(withQuery('/api/v1/opname-sessions', { page }));
+export const createOpnameSession = async (payload: {
+  account_id: number;
+  database_id: number;
+  opname_order_id?: number;
+  warehouse_id?: number;
+  warehouse_name?: string;
+  blind_mode?: boolean;
+  trans_date?: string;
+  notes?: string;
+}) => {
+  const res = await apiFetch<{ session: OpnameSession; lock_token: string }>('/api/v1/opname-sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.lock_token) setOpnameLockToken(res.session.id, res.lock_token);
+  return res.session;
+};
+
+export const getOpnameSession = (id: number) => {
+  const tok = getOpnameLockToken(id);
+  return apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}`, tok ? { headers: { 'X-Opname-Lock-Token': tok } } : undefined);
+};
+
+export const takeOverOpnameLock = async (id: number) => {
+  const res = await apiFetch<{ session: OpnameSession; lock_token: string }>(`/api/v1/opname-sessions/${id}/takeover`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (res.lock_token) setOpnameLockToken(id, res.lock_token);
+  return res.session;
+};
+
+export const setOpnameBlindMode = (id: number, blind_mode: boolean) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/blind-mode`, {
+    method: 'POST',
+    headers: opnameHeaders(id),
+    body: JSON.stringify({ blind_mode }),
+  });
+
+export const completeOpnameSession = (id: number, completed: boolean) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/complete`, {
+    method: 'POST',
+    headers: opnameHeaders(id),
+    body: JSON.stringify({ completed }),
+  });
+
+export const scanOpnameItem = (id: number, payload: { code?: string; accurate_item_id?: number; unit_name?: string; delta_qty?: number }) =>
+  apiFetch<OpnameScanResponse>(`/api/v1/opname-sessions/${id}/scan`, {
+    method: 'POST',
+    headers: opnameHeaders(id),
+    body: JSON.stringify(payload),
+  });
+
+export const updateOpnameLine = (id: number, lineId: number, payload: { counted_qty?: number; unit_id?: number; unit_name?: string; unit_ratio?: number; notes?: string }) =>
+  apiFetch<OpnameLine>(`/api/v1/opname-sessions/${id}/lines/${lineId}`, {
+    method: 'PUT',
+    headers: opnameHeaders(id),
+    body: JSON.stringify(payload),
+  });
+
+export const setOpnameLineSerials = (id: number, lineId: number, serials: OpnameLineSerial[], sync_count: boolean) =>
+  apiFetch<OpnameLine>(`/api/v1/opname-sessions/${id}/lines/${lineId}/serials`, {
+    method: 'PUT',
+    headers: opnameHeaders(id),
+    body: JSON.stringify({ serials, sync_count }),
+  });
+
+export const getOpnameLineAccurateSerials = (id: number, lineId: number) =>
+  apiFetch<{ items: OpnameAccurateSerial[] }>(`/api/v1/opname-sessions/${id}/lines/${lineId}/accurate-serials`);
+
+export const refreshOpnameStock = (id: number, accurate_item_id = 0) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/refresh-stock`, {
+    method: 'POST',
+    headers: opnameHeaders(id),
+    body: JSON.stringify({ accurate_item_id }),
+  });
+
+export const previewOpnameExport = (id: number, mode: 'full' | 'incremental' = 'full') =>
+  apiFetch<OpnameExportPreview>(withQuery(`/api/v1/opname-sessions/${id}/export-preview`, { mode }));
+
+export const getOpnameExportDownloadUrl = (id: number, mode: 'full' | 'incremental' = 'full') =>
+  withQuery(`/api/v1/opname-sessions/${id}/export-excel`, { mode });

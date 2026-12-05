@@ -73,6 +73,7 @@ export const dict = {
     "stockOpnameResults": "Stock Opname Results",
     "accurateAccount": "Accurate Online",
     "receiving": "Warehouse Receiving",
+    "opname": "Stock Opname",
     "syncManager": "Sync Manager",
     "search": "Search",
     "settings": "Settings",
@@ -585,6 +586,98 @@ export const dict = {
         "subtitle": "Select stock opname results, inspect adjusted items, adjust label names or print quantities, and print barcode sheets.",
         "searchPlaceholder": "Filter by opname result number or description..."
       }
+    }
+  },
+  "opname": {
+    "title": "Stock Opname",
+    "subtitle": "Scan barcodes against cached warehouse stock, track variances and trace notes, and export Excel for Accurate import.",
+    "accessDeniedTitle": "Access denied",
+    "accessDeniedDesc": "You need opname:read permission to access Stock Opname.",
+    "soundOn": "Sound On",
+    "soundOff": "Muted",
+    "newSession": "New Opname Session",
+    "sessionsHeading": "Opname Sessions",
+    "noSessions": "No opname sessions yet.",
+    "createTitle": "Start Stock Opname Session",
+    "createDesc": "Load expected items from a Perintah Stok Opname (recommended) or start a blank warehouse scan.",
+    "accountLabel": "Accurate Account & Database",
+    "selectAccountPlaceholder": "Select connected Accurate account",
+    "disconnected": "connect first",
+    "startModeLabel": "Start Mode",
+    "modeOrder": "Perintah Stok Opname",
+    "modeWarehouse": "Blank Warehouse Scan",
+    "orderLabel": "Perintah Stok Opname",
+    "selectOrderPlaceholder": "Select open Perintah Stok Opname",
+    "warehouseLabel": "Warehouse",
+    "selectWarehousePlaceholder": "Select allowed warehouse",
+    "restrictedBadge": "Restricted",
+    "manageWarehouseScopes": "Manage Warehouse Restrictions",
+    "scopeEditorTitle": "Allowed Warehouses for This Account",
+    "scopeEditorHint": "Uncheck all to allow any active warehouse",
+    "notesLabel": "Session Notes",
+    "notesPlaceholder": "Optional shift or rack notes",
+    "blindModeCreateLabel": "Blind Count Mode (hide Accurate stock & variance from floor counters)",
+    "startButton": "Start Opname Session",
+    "blindOn": "Blind Mode",
+    "blindOff": "Live Stock Visible",
+    "lockHeld": "Lock held",
+    "lockedBy": "Locked by",
+    "takeOver": "Take Over",
+    "revealStock": "Reveal Stock",
+    "enableBlind": "Enable Blind Mode",
+    "refreshStock": "Refresh Stock",
+    "markCompleted": "Mark Completed",
+    "reopenSession": "Reopen",
+    "exportFull": "Export Excel (Full)",
+    "exportIncremental": "Export New/Delta",
+    "scanPlaceholder": "Scan barcode or type Kode Barang / item name... (Enter = exact code match)",
+    "readOnlyScanHint": "Read-only session — take over lock or reopen to scan.",
+    "scanAddBtn": "Add",
+    "filterPlaceholder": "Filter table by code, name, or note...",
+    "emptyLines": "No items match the current filter. Scan a barcode above to begin.",
+    "lineNotePlaceholder": "Trace note (e.g. SJ manual #042)...",
+    "serialBatchBtn": "SN / Batch",
+    "pageInfo": "Page {{page}} of {{total}} ({{count}} items)",
+    "tabs": {
+      "all": "All",
+      "counted": "Counted",
+      "uncounted": "Uncounted",
+      "shortage": "Shortage",
+      "overage": "Overage",
+      "matched": "Matched"
+    },
+    "cols": {
+      "item": "Item",
+      "unit": "Unit",
+      "counted": "Physical Qty",
+      "bookStock": "Accurate Stock",
+      "variance": "Variance",
+      "notes": "Notes / Trace",
+      "actions": "Details"
+    },
+    "scan": {
+      "ambiguousHint": "Multiple matches found — use Arrow Up/Down and Enter to select.",
+      "notFound": "No matching item found in Accurate"
+    },
+    "serialDrawer": {
+      "snTitle": "Serial Numbers (Medical Devices)",
+      "batchTitle": "Batch / Production Numbers (Reagents & Consumables)",
+      "inAccurate": "In Accurate",
+      "scanPlaceholder": "Scan or type Serial / Batch number + Enter...",
+      "addBtn": "Add",
+      "syncQty": "Sync Physical Qty with total SN/Batch count"
+    },
+    "export": {
+      "emptyFull": "No counted items (> 0) to export yet.",
+      "emptyIncremental": "No new unexported quantity changes since the last export.",
+      "warningTitle": "Accurate SN/Batch Warning Before Import",
+      "rows": "rows",
+      "downloadAnyway": "Download Excel Anyway"
+    },
+    "errors": {
+      "connectAccount": "Select a connected Accurate account and database first.",
+      "selectOrder": "Select a Perintah Stok Opname first.",
+      "selectWarehouse": "Select a warehouse first."
     }
   }
 };

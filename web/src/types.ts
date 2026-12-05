@@ -250,3 +250,142 @@ export interface PageDesign {
 export interface PageDesignsResponse {
   designs: PageDesign[];
 }
+
+// Stock Opname Phase 1 types
+export interface OpnameAccount {
+  id: number;
+  name: string;
+  provider: string;
+  database_id: number;
+  database_alias: string;
+  connected: boolean;
+}
+
+export interface OpnameWarehouse {
+  id: number;
+  name: string;
+  defaultWarehouse: boolean;
+  scrapWarehouse: boolean;
+  suspended: boolean;
+}
+
+export interface OpnameWarehouseScope {
+  account_id: number;
+  database_id: number;
+  warehouse_id: number;
+  warehouse_name: string;
+}
+
+export interface OpnameOrderSummary {
+  id: number;
+  number: string;
+  date: string;
+  description: string;
+  statusName: string;
+}
+
+export interface OpnameItemUnitOption {
+  unitId: number;
+  unitName: string;
+  ratio: number;
+}
+
+export interface OpnameItemCandidate {
+  id: number;
+  no: string;
+  name: string;
+  upcNo: string;
+  units: OpnameItemUnitOption[];
+  manageSN: boolean;
+  forceSN: boolean;
+  manageExpired: boolean;
+  serialNumberType: string;
+}
+
+export interface OpnameLineSerial {
+  id?: number;
+  opname_line_id?: number;
+  serial_number: string;
+  quantity: number;
+  expired_date?: string;
+  created_at?: string;
+}
+
+export interface OpnameLine {
+  id: number;
+  opname_session_id: number;
+  line_order: number;
+  order_detail_id: number;
+  accurate_item_id: number;
+  item_no: string;
+  item_name: string;
+  upc_no: string;
+  unit_id: number;
+  unit_name: string;
+  unit_ratio: number;
+  available_units: OpnameItemUnitOption[];
+  manage_sn: boolean;
+  force_sn: boolean;
+  manage_expired: boolean;
+  serial_number_type: string;
+  book_qty: number | null;
+  counted_qty: number;
+  exported_qty: number;
+  variance: number | null;
+  stock_fetched_at?: string;
+  notes: string;
+  serials: OpnameLineSerial[];
+}
+
+export interface OpnameExportBatch {
+  id: number;
+  opname_session_id: number;
+  mode: 'full' | 'incremental';
+  row_count: number;
+  exported_by: string;
+  created_at: string;
+}
+
+export interface OpnameSession {
+  id: number;
+  account_id: number;
+  database_id: number;
+  account_name: string;
+  database_alias: string;
+  opname_order_id: number;
+  opname_order_number: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  blind_mode: boolean;
+  can_view_book_stock: boolean;
+  trans_date: string;
+  notes: string;
+  status: 'active' | 'completed';
+  revision: number;
+  locked_by: string;
+  is_lock_owner: boolean;
+  locked_at?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  lines?: OpnameLine[];
+  export_batches?: OpnameExportBatch[];
+}
+
+export interface OpnameScanResponse {
+  match_type: 'matched' | 'ambiguous' | 'not_found';
+  line?: OpnameLine;
+  candidates: OpnameItemCandidate[];
+}
+
+export interface OpnameExportPreview {
+  mode: 'full' | 'incremental';
+  row_count: number;
+  warnings: string[];
+}
+
+export interface OpnameAccurateSerial {
+  number: string;
+  remainingStock: number;
+  expiredDate?: string;
+}

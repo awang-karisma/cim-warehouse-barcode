@@ -184,6 +184,9 @@ func New(cfg Config) *Server {
 	app.Put("/api/v1/admin/roles/:id/permissions", s.handleSetRolePermissions)
 	app.Get("/api/v1/admin/permissions", s.handleListPermissions)
 
+	// Opname Excel binary export route
+	app.Get("/api/v1/opname-sessions/:id/export-excel", s.handleOpnameExportExcel)
+
 	return s
 }
 
@@ -464,6 +467,7 @@ func (s *Server) registerOperations() {
 		Metadata:    map[string]any{"permission": string(model.PermAccurateRead)},
 	}, s.handleAccurateSourceDocumentItems)
 	s.registerReceivingOperations()
+	s.registerOpnameOperations()
 }
 
 // clearSessionCookie expires the warehouse_session cookie.

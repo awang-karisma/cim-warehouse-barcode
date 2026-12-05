@@ -104,6 +104,21 @@ func importSQLiteIfEligible(ctx context.Context, target *sql.DB, sqlitePath stri
 			return err
 		}
 	}
+	var opnameSeeded bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_markers WHERE name='opname_permissions_v1')`).Scan(&opnameSeeded); err != nil {
+		return err
+	}
+	if !opnameSeeded {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) SELECT id,p FROM roles CROSS JOIN unnest(ARRAY['opname:read','opname:write','opname:review','opname:export']) p WHERE name='admin' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) SELECT id,p FROM roles CROSS JOIN unnest(ARRAY['opname:read','opname:write','opname:export']) p WHERE name='user' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO migration_markers(name) VALUES('opname_permissions_v1')`); err != nil {
+			return err
+		}
+	}
 	for _, table := range tables {
 		if !containsColumn(columnsByTable[table], "id") {
 			continue
@@ -211,7 +226,7 @@ func postgresHasBusinessData(ctx context.Context, conn *sql.Conn, tables []strin
 		return false, err
 	}
 	var permissionCount int
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id WHERE NOT ((r.name='admin' AND rp.permission IN ('receiving:read','receiving:write','receiving:review','receiving:submit')) OR (r.name='user' AND rp.permission IN ('receiving:read','receiving:write','receiving:review')))`).Scan(&permissionCount); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id WHERE NOT ((r.name='admin' AND rp.permission IN ('receiving:read','receiving:write','receiving:review','receiving:submit','opname:read','opname:write','opname:review','opname:export')) OR (r.name='user' AND rp.permission IN ('receiving:read','receiving:write','receiving:review','opname:read','opname:write','opname:export')))`).Scan(&permissionCount); err != nil {
 		return false, err
 	}
 	return customRoles != 0 || permissionCount > 32, nil
