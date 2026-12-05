@@ -35,7 +35,9 @@ Key patterns:
 
 Backend (Makefile):
 ```bash
-make dev          # go run ./cmd/barcode-server (backend on :8080)
+make dev          # go tool hivemind Procfile.dev (Air backend on :8080 + Vite frontend on :3000)
+make dev-backend  # go tool air (backend live reload on :8080)
+make dev-frontend # pnpm --dir web dev (Vite dev server on :3000)
 make server       # build binary to bin/barcode-server (with version ldflags)
 make test         # go test -v ./...
 make docker       # docker build -t warehouse-barcode .

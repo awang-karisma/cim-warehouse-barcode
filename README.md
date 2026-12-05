@@ -54,28 +54,31 @@ Put the first output in `ACCURATE_ENCRYPTION_KEY` and the second in `JWT_SECRET`
 
 ### Prerequisites
 
-- Go 1.27+
+- Go 1.27+ (Air and Hivemind are tracked as Go module tools in `go.mod`)
 - Node.js 22+
 - pnpm 12+ (`corepack enable pnpm`)
 
 ### Running the Services
 
-1. **Backend Server**:
-   ```bash
-   cp .env.example .env
-   make dev
-   ```
-   Server listens on `http://localhost:8080`.
-   - API Docs: `http://localhost:8080/docs`
-   - OpenAPI Schema: `http://localhost:8080/openapi`
+Run both the backend (Air live reload on `:8080`) and frontend (Vite dev server on `:3000`) concurrently via Hivemind:
 
-2. **Frontend Dev Server**:
-   ```bash
-   cd web
-   pnpm install
-   pnpm dev
-   ```
-   Vite dev server starts on `http://localhost:3000` with proxies configured for `/api`, `/auth`, and `/health`.
+```bash
+cp .env.example .env
+make dev
+```
+
+Open `http://localhost:3000`. Vite proxies `/api`, `/auth`, and `/health` requests to the Go backend on `http://localhost:8080`.
+- API Docs: `http://localhost:8080/docs`
+- OpenAPI Schema: `http://localhost:8080/openapi`
+
+To run services individually:
+```bash
+# Backend only (Air live reload)
+make dev-backend   # or: make dev-server
+
+# Frontend only (Vite dev server; install deps once with `cd web && pnpm install`)
+make dev-frontend  # or: make dev-web
+```
 
 ### Authentication Bypass (Local Dev)
 
