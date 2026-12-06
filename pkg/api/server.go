@@ -187,6 +187,8 @@ func New(cfg Config) *Server {
 	// Opname Excel binary export route
 	app.Get("/api/v1/opname-sessions/:id/export-excel", s.handleOpnameExportExcel)
 
+	s.registerScanRoutes(s.humaAPI)
+
 	return s
 }
 

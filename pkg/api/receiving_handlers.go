@@ -74,10 +74,12 @@ type receivingWarehouse struct {
 	Name string `json:"name"`
 }
 type receivingItem struct {
-	ID       int64  `json:"id"`
-	No       string `json:"no"`
-	Name     string `json:"name"`
-	UnitName string `json:"unit_name"`
+	ID        int64  `json:"id"`
+	No        string `json:"no"`
+	Name      string `json:"name"`
+	UPCNo     string `json:"upc_no"`
+	UnitName  string `json:"unit_name"`
+	Unit2Name string `json:"unit2_name"`
 }
 type receivingVendorsOutput struct {
 	Body struct {
@@ -539,7 +541,7 @@ func (s *Server) handleReceivingItems(ctx context.Context, input *receivingLooku
 	out := &receivingItemsOutput{}
 	out.Body.Items = make([]receivingItem, 0, len(values.Items))
 	for _, v := range values.Items {
-		out.Body.Items = append(out.Body.Items, receivingItem{ID: v.ID, No: v.No, Name: v.Name, UnitName: v.Unit1Name})
+		out.Body.Items = append(out.Body.Items, receivingItem{ID: v.ID, No: v.No, Name: v.Name, UPCNo: v.UPCNo, UnitName: v.Unit1Name, Unit2Name: v.Unit2Name})
 	}
 	out.Body.HasMore = values.Pagination.Page < values.Pagination.PageCount
 	return out, nil

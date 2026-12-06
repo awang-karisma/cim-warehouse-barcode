@@ -418,3 +418,27 @@ export interface OpnameAccurateSerial {
   remainingStock: number;
   expiredDate?: string;
 }
+
+export interface ItemBarcode {
+  id: number;
+  account_id: number;
+  database_id: number;
+  barcode: string;
+  accurate_item_id: number;
+  item_no: string;
+  item_name: string;
+  unit_name: string;
+  qty_per_scan: number;
+  is_carton: boolean;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScanLookupResponse {
+  match_type: 'exact' | 'ambiguous' | 'not_found';
+  alias?: ItemBarcode;
+  item?: Record<string, unknown>;
+  candidates: Array<Record<string, unknown>>;
+}

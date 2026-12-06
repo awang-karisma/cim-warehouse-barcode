@@ -456,3 +456,34 @@ export const reconcileOpnameSession = (id: number, revision: number) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ revision }),
   });
+
+export const scanLookup = (accountId: number, databaseId: number, code: string) =>
+  apiFetch<import('./types').ScanLookupResponse>(
+    `/api/v1/accurate/scan-lookup?accountId=${encodeURIComponent(accountId)}&databaseId=${encodeURIComponent(databaseId)}&code=${encodeURIComponent(code)}`,
+  );
+
+export const listBarcodeAliases = (accountId: number, databaseId: number, q = '') =>
+  apiFetch<{ items: import('./types').ItemBarcode[] }>(
+    `/api/v1/barcode-aliases?accountId=${encodeURIComponent(accountId)}&databaseId=${encodeURIComponent(databaseId)}&q=${encodeURIComponent(q)}`,
+  );
+
+export const upsertBarcodeAlias = (payload: {
+  account_id: number;
+  database_id: number;
+  barcode: string;
+  accurate_item_id: number;
+  item_no: string;
+  item_name: string;
+  unit_name?: string;
+  qty_per_scan?: number;
+  is_carton?: boolean;
+  notes?: string;
+}) =>
+  apiFetch<import('./types').ItemBarcode>('/api/v1/barcode-aliases', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+export const deleteBarcodeAlias = (id: number) =>
+  apiFetch<void>(`/api/v1/barcode-aliases/${id}`, { method: 'DELETE' });
