@@ -591,7 +591,11 @@ export const Opname: Component = () => {
       const localHits: OpnameItemCandidate[] = [];
       for (const l of s.lines ?? []) {
         if (localSeen.has(l.accurate_item_id)) continue;
-        if (l.item_no.toLowerCase().includes(ql) || l.item_name.toLowerCase().includes(ql)) {
+        if (
+          l.item_no.toLowerCase().includes(ql) ||
+          l.item_name.toLowerCase().includes(ql) ||
+          (l.upc_no && l.upc_no.toLowerCase().includes(ql))
+        ) {
           localSeen.add(l.accurate_item_id);
           localHits.push({
             id: l.accurate_item_id,
@@ -608,9 +612,10 @@ export const Opname: Component = () => {
         if (localHits.length >= 10) break;
       }
       if (localHits.length > 0) {
-        setCandidates(localHits);
+        setCandidates(localHits.slice(0, 15));
         setPopupOpen(true);
         setHighlightIdx(0);
+        return;
       }
 
       try {
@@ -632,58 +637,99 @@ export const Opname: Component = () => {
     }, 180);
   };
 
+  const [pendingScans, setPendingScans] = createSignal(0);
+  const scanQueue: Array<{ code?: string; accurate_item_id?: number; optimisticLineId?: number }> = [];
+  let drainingQueue = false;
+
+  const drainScanQueue = async () => {
+    if (drainingQueue) return;
+    drainingQueue = true;
+    setScanBusy(true);
+    try {
+      while (scanQueue.length > 0) {
+        const item = scanQueue.shift()!;
+        const s = activeSession();
+        if (!s) break;
+        try {
+          const res = await api.scanOpnameItem(s.id, {
+            code: item.code,
+            accurate_item_id: item.accurate_item_id,
+            delta_qty: 1,
+          });
+          if (res.match_type === 'matched' && res.line) {
+            applyLineUpdate(res.line);
+            if (eventsOpen()) {
+              void api.listOpnameEvents(s.id).then(setScanEvents).catch(() => {});
+            }
+            if (!item.optimisticLineId) {
+              playScanTone('new', soundMuted());
+            }
+            setScanBanner({
+              tone: 'ok',
+              text: `${res.line.item_no} — ${res.line.item_name} (+1 ${res.line.unit_name} → ${fmtQty(res.line.counted_qty)} ${res.line.unit_name})`,
+            });
+          } else if (res.match_type === 'ambiguous') {
+            setCandidates(res.candidates);
+            setPopupOpen(true);
+            setHighlightIdx(res.candidates.length > 0 ? 0 : -1);
+            playScanTone('ambiguous', soundMuted());
+            setScanBanner({
+              tone: 'warn',
+              text: t('opname.scan.ambiguousHint'),
+            });
+          } else {
+            setCandidates([]);
+            setPopupOpen(false);
+            setHighlightIdx(-1);
+            playScanTone('err', soundMuted());
+            setScanBanner({
+              tone: 'err',
+              text: `${t('opname.scan.notFound')}: "${item.code ?? ''}"`,
+            });
+          }
+        } catch (e) {
+          playScanTone('err', soundMuted());
+          setError(errMsg(e));
+        } finally {
+          setPendingScans((n) => Math.max(0, n - 1));
+        }
+      }
+    } finally {
+      drainingQueue = false;
+      setScanBusy(false);
+    }
+  };
+
   const commitScan = async (payload: { code?: string; accurate_item_id?: number }) => {
     const s = activeSession();
     if (!s || !editable()) return;
     clearTimeout(debounceTimer);
-    setScanBusy(true);
     setError('');
-    try {
-      const existed = payload.accurate_item_id
-        ? (s.lines ?? []).some((l) => l.accurate_item_id === payload.accurate_item_id)
-        : (s.lines ?? []).some((l) => l.item_no.toLowerCase() === (payload.code ?? '').trim().toLowerCase());
-      const res = await api.scanOpnameItem(s.id, { ...payload, delta_qty: 1 });
-      if (res.match_type === 'matched' && res.line) {
-        applyLineUpdate(res.line);
-        if (eventsOpen()) {
-          void api.listOpnameScanEvents(s.id, 100).then((ev) => setScanEvents(ev.items)).catch(() => undefined);
-        }
-        setScanCode('');
-        setCandidates([]);
-        setPopupOpen(false);
-        setHighlightIdx(-1);
-        playScanTone(existed ? 'ok' : 'new', soundMuted());
-        setScanBanner({
-          tone: 'ok',
-          text: `${res.line.item_no} — ${res.line.item_name} (+1 ${res.line.unit_name} → ${fmtQty(res.line.counted_qty)} ${res.line.unit_name})`,
-        });
-        scanInputEl?.focus();
-      } else if (res.match_type === 'ambiguous') {
-        setCandidates(res.candidates);
-        setPopupOpen(true);
-        setHighlightIdx(res.candidates.length > 0 ? 0 : -1);
-        playScanTone('ambiguous', soundMuted());
-        setScanBanner({
-          tone: 'warn',
-          text: t('opname.scan.ambiguousHint'),
-        });
-      } else {
-        setCandidates([]);
-        setPopupOpen(false);
-        setHighlightIdx(-1);
-        playScanTone('err', soundMuted());
-        setScanBanner({
-          tone: 'err',
-          text: `${t('opname.scan.notFound')}: "${payload.code ?? ''}"`,
-        });
-      }
-    } catch (e) {
-      playScanTone('err', soundMuted());
-      setError(errMsg(e));
-    } finally {
-      setScanBusy(false);
-      setTimeout(() => scanInputEl?.focus(), 20);
+    setScanCode('');
+    setPopupOpen(false);
+    setHighlightIdx(-1);
+
+    const q = (payload.code ?? '').trim().toLowerCase();
+    const matchedLine = payload.accurate_item_id
+      ? (s.lines ?? []).find((l) => l.accurate_item_id === payload.accurate_item_id)
+      : (s.lines ?? []).find(
+          (l) => l.item_no.toLowerCase() === q || (l.upc_no && l.upc_no.toLowerCase() === q),
+        );
+
+    if (matchedLine) {
+      const nextQty = matchedLine.counted_qty + 1;
+      applyLineUpdate({ ...matchedLine, counted_qty: nextQty });
+      playScanTone('ok', soundMuted());
+      setScanBanner({
+        tone: 'ok',
+        text: `${matchedLine.item_no} — ${matchedLine.item_name} (+1 ${matchedLine.unit_name} → ${fmtQty(nextQty)} ${matchedLine.unit_name})`,
+      });
     }
+
+    scanQueue.push({ ...payload, optimisticLineId: matchedLine?.id });
+    setPendingScans((n) => n + 1);
+    scanInputEl?.focus();
+    void drainScanQueue();
   };
 
   const handleScanKeyDown = (e: KeyboardEvent) => {
@@ -1424,7 +1470,7 @@ export const Opname: Component = () => {
                             <input
                               ref={scanInputEl}
                               type="text"
-                              disabled={!editable() || scanBusy()}
+                              disabled={!editable()}
                               class="h-10 w-full rounded-md border bg-background pl-9 pr-3 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
                               placeholder={editable() ? t('opname.scanPlaceholder') : t('opname.readOnlyScanHint')}
                               value={scanCode()}
@@ -1474,6 +1520,11 @@ export const Opname: Component = () => {
                             <IconSearch class="mr-1.5 size-4" />
                             {t('opname.scanAddBtn')}
                           </Button>
+                          <Show when={pendingScans() > 0}>
+                            <Badge variant="outline" class="font-mono text-xs">
+                              Syncing ({pendingScans()})…
+                            </Badge>
+                          </Show>
                         </div>
 
                         <Show when={scanBanner()}>

@@ -63,6 +63,7 @@ type OpnameLineSeed struct {
 	SerialNumberType string
 	BookQty          float64
 	StockFetched     bool
+	MetadataFetched  bool
 	Actor            string
 	ScannedCode      string
 }
@@ -122,7 +123,7 @@ func scanOpnameSession(row receivingRow) (model.OpnameSession, error) {
 	return sess, nil
 }
 func (s *Storage) loadOpnameLines(ctx context.Context, q receivingQueryer, sessionID int64) ([]model.OpnameLine, error) {
-	rows, err := q.QueryContext(ctx, s.rebind(`SELECT id,opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes FROM opname_lines WHERE opname_session_id=? ORDER BY line_order ASC, id ASC`), sessionID)
+	rows, err := q.QueryContext(ctx, s.rebind(`SELECT id,opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes,metadata_fetched FROM opname_lines WHERE opname_session_id=? ORDER BY line_order ASC, id ASC`), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,20 +136,21 @@ func (s *Storage) loadOpnameLines(ctx context.Context, q receivingQueryer, sessi
 	for rows.Next() {
 		var line model.OpnameLine
 		var unitsJSON string
-		var manageSN, forceSN, manageExpired int
+		var manageSN, forceSN, manageExpired, metadataFetched int
 		var bookQty float64
 		var stockFetchedAt timestampString
 		if err := rows.Scan(
 			&line.ID, &line.OpnameSessionID, &line.LineOrder, &line.OrderDetailID, &line.AccurateItemID,
 			&line.ItemNo, &line.ItemName, &line.UPCNo, &line.UnitID, &line.UnitName, &line.UnitRatio,
 			&unitsJSON, &manageSN, &forceSN, &manageExpired, &line.SerialNumberType,
-			&bookQty, &line.CountedQty, &line.ExportedQty, &stockFetchedAt, &line.Notes,
+			&bookQty, &line.CountedQty, &line.ExportedQty, &stockFetchedAt, &line.Notes, &metadataFetched,
 		); err != nil {
 			return nil, err
 		}
 		line.ManageSN = manageSN != 0
 		line.ForceSN = forceSN != 0
 		line.ManageExpired = manageExpired != 0
+		line.MetadataFetched = metadataFetched != 0
 		line.StockFetchedAt = stockFetchedAt.value
 		line.Serials = make([]model.OpnameLineSerial, 0)
 		b := bookQty
@@ -198,6 +200,75 @@ func (s *Storage) loadOpnameLines(ctx context.Context, q receivingQueryer, sessi
 		return nil, err
 	}
 	return lines, nil
+}
+
+func (s *Storage) loadSingleOpnameLine(ctx context.Context, q receivingQueryer, sessionID, lineID int64) (model.OpnameLine, error) {
+	var line model.OpnameLine
+	var unitsJSON string
+	var manageSN, forceSN, manageExpired, metadataFetched int
+	var bookQty float64
+	var stockFetchedAt timestampString
+	err := q.QueryRowContext(ctx, s.rebind(`SELECT id,opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes,metadata_fetched FROM opname_lines WHERE opname_session_id=? AND id=?`), sessionID, lineID).Scan(
+		&line.ID, &line.OpnameSessionID, &line.LineOrder, &line.OrderDetailID, &line.AccurateItemID,
+		&line.ItemNo, &line.ItemName, &line.UPCNo, &line.UnitID, &line.UnitName, &line.UnitRatio,
+		&unitsJSON, &manageSN, &forceSN, &manageExpired, &line.SerialNumberType,
+		&bookQty, &line.CountedQty, &line.ExportedQty, &stockFetchedAt, &line.Notes, &metadataFetched,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.OpnameLine{}, ErrNotFound
+		}
+		return model.OpnameLine{}, err
+	}
+	line.ManageSN = manageSN != 0
+	line.ForceSN = forceSN != 0
+	line.ManageExpired = manageExpired != 0
+	line.MetadataFetched = metadataFetched != 0
+	line.StockFetchedAt = stockFetchedAt.value
+	line.Serials = make([]model.OpnameLineSerial, 0)
+	b := bookQty
+	line.BookQty = &b
+	if unitsJSON != "" {
+		_ = json.Unmarshal([]byte(unitsJSON), &line.AvailableUnits)
+	}
+	if len(line.AvailableUnits) == 0 {
+		line.AvailableUnits = []accurate.ItemUnitOption{{UnitID: line.UnitID, UnitName: line.UnitName, Ratio: line.UnitRatio}}
+	}
+
+	var totalBase float64
+	if err := q.QueryRowContext(ctx, s.rebind(`SELECT COALESCE(SUM(counted_qty * unit_ratio), 0) FROM opname_lines WHERE opname_session_id=? AND accurate_item_id=?`), sessionID, line.AccurateItemID).Scan(&totalBase); err != nil {
+		return model.OpnameLine{}, err
+	}
+	v := totalBase - *line.BookQty
+	line.Variance = &v
+
+	sRows, err := q.QueryContext(ctx, s.rebind(`SELECT id,opname_line_id,serial_number,quantity,expired_date,created_at FROM opname_line_serials WHERE opname_line_id=? ORDER BY id ASC`), lineID)
+	if err != nil {
+		return model.OpnameLine{}, err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var ser model.OpnameLineSerial
+		var createdAt timestampString
+		if err := sRows.Scan(&ser.ID, &ser.OpnameLineID, &ser.SerialNumber, &ser.Quantity, &ser.ExpiredDate, &createdAt); err != nil {
+			return model.OpnameLine{}, err
+		}
+		ser.CreatedAt = createdAt.value
+		line.Serials = append(line.Serials, ser)
+	}
+	if err := sRows.Err(); err != nil {
+		return model.OpnameLine{}, err
+	}
+	return line, nil
+}
+
+// EnrichOpnameLineMetadata persists lazy-fetched Accurate item metadata onto an existing opname_lines row.
+func (s *Storage) EnrichOpnameLineMetadata(ctx context.Context, sessionID, accurateItemID int64, detail accurate.OpnameItemDetail) error {
+	unitsJSON := encodeUnitsJSON(detail.Units, 0, "", 1)
+	_, err := s.db.ExecContext(ctx, s.rebind(`UPDATE opname_lines SET available_units_json=?, manage_sn=?, force_sn=?, manage_expired=?, serial_number_type=?, book_qty=?, metadata_fetched=1, stock_fetched_at=CURRENT_TIMESTAMP WHERE opname_session_id=? AND accurate_item_id=?`),
+		unitsJSON, boolToInt(detail.ManageSN), boolToInt(detail.ForceSN), boolToInt(detail.ManageExpired), detail.SerialNumberType, detail.WarehouseStock, sessionID, accurateItemID,
+	)
+	return err
 }
 
 func (s *Storage) loadOpnameExportBatches(ctx context.Context, q receivingQueryer, sessionID int64) ([]model.OpnameExportBatch, error) {
@@ -539,11 +610,11 @@ func (s *Storage) ScanOpnameItem(ctx context.Context, sessionID int64, lockToken
 			ratio = 1
 		}
 		unitsJSON := encodeUnitsJSON(seed.AvailableUnits, seed.UnitID, seed.UnitName, ratio)
-		err = tx.QueryRowContext(ctx, s.rebind(`INSERT INTO opname_lines(opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,CURRENT_TIMESTAMP,'') RETURNING id`),
+		err = tx.QueryRowContext(ctx, s.rebind(`INSERT INTO opname_lines(opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes,metadata_fetched) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,CURRENT_TIMESTAMP,'',?) RETURNING id`),
 			sessionID, maxOrder+1, seed.OrderDetailID, seed.AccurateItemID, seed.ItemNo, seed.ItemName, seed.UPCNo,
 			seed.UnitID, seed.UnitName, ratio, unitsJSON,
 			boolToInt(seed.ManageSN), boolToInt(seed.ForceSN), boolToInt(seed.ManageExpired), seed.SerialNumberType,
-			seed.BookQty, deltaQty,
+			seed.BookQty, deltaQty, boolToInt(seed.MetadataFetched),
 		).Scan(&existingID)
 		if err != nil {
 			return model.OpnameLine{}, err
@@ -568,19 +639,14 @@ func (s *Storage) ScanOpnameItem(ctx context.Context, sessionID int64, lockToken
 		return model.OpnameLine{}, err
 	}
 
-	lines, err := s.loadOpnameLines(ctx, tx, sessionID)
+	line, err := s.loadSingleOpnameLine(ctx, tx, sessionID, existingID)
 	if err != nil {
 		return model.OpnameLine{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return model.OpnameLine{}, err
 	}
-	for _, l := range lines {
-		if l.ID == existingID {
-			return l, nil
-		}
-	}
-	return model.OpnameLine{}, ErrNotFound
+	return line, nil
 }
 
 // UpdateOpnameLine updates counted_qty, unit, and/or trace notes on an opname line.

@@ -443,23 +443,33 @@ func (s *Server) checkWarehousePermitted(ctx context.Context, accountID, databas
 	}
 	return huma.Error403Forbidden("Selected warehouse is not permitted for this Accurate account")
 }
-
-func bulkMetadataByItemID(ctx context.Context, provider accurate.Provider) map[int64]accurate.OpnameItemDetail {
-	meta := make(map[int64]accurate.OpnameItemDetail)
-	for page := 1; page <= 10; page++ {
-		items, pg, err := adapter.ListItemMasterMetadata(ctx, provider, "", page, 200)
-		if err != nil {
-			break
-		}
-		for _, it := range items {
-			meta[it.ID] = it
-		}
-		if page >= pg.PageCount || len(items) == 0 {
-			break
-		}
+func (s *Server) ensureOpnameLineMetadata(ctx context.Context, sess model.OpnameSession, line *model.OpnameLine) {
+	if line == nil || line.MetadataFetched || line.AccurateItemID <= 0 {
+		return
 	}
-	return meta
+	resolved, _, provider, _, err := s.opnameBoundAccount(ctx, sess.AccountID, sess.DatabaseID)
+	if err != nil {
+		return
+	}
+	defer resolved.releaseAccountOperation()
+	det, err := adapter.GetItemWarehouseDetail(ctx, provider, line.AccurateItemID, sess.WarehouseID, sess.WarehouseName)
+	if err != nil {
+		return
+	}
+	if err := s.store.EnrichOpnameLineMetadata(ctx, sess.ID, line.AccurateItemID, det); err == nil {
+		line.ManageSN = det.ManageSN
+		line.ForceSN = det.ForceSN
+		line.ManageExpired = det.ManageExpired
+		line.SerialNumberType = det.SerialNumberType
+		if len(det.Units) > 0 {
+			line.AvailableUnits = det.Units
+		}
+		b := det.WarehouseStock
+		line.BookQty = &b
+		line.MetadataFetched = true
+	}
 }
+
 
 func (s *Server) handleCreateOpnameSession(ctx context.Context, input *opnameCreateInput) (*opnameSessionWithLockOutput, error) {
 	resolved, account, provider, dbAlias, err := s.opnameBoundAccount(ctx, input.Body.AccountID, input.Body.DatabaseID)
@@ -504,7 +514,6 @@ func (s *Server) handleCreateOpnameSession(ctx context.Context, input *opnameCre
 			return nil, err
 		}
 
-		metaMap := bulkMetadataByItemID(ctx, provider)
 		seeds = make([]storage.OpnameLineSeed, 0, len(soo.Lines))
 		for _, line := range soo.Lines {
 			seed := storage.OpnameLineSeed{
@@ -521,21 +530,7 @@ func (s *Server) handleCreateOpnameSession(ctx context.Context, input *opnameCre
 				StockFetched:     true,
 				SerialNumberType: line.SerialNumberType,
 			}
-			if m, ok := metaMap[line.AccurateItemID]; ok {
-				seed.ManageSN = m.ManageSN
-				seed.ForceSN = m.ForceSN
-				seed.ManageExpired = m.ManageExpired
-				seed.SerialNumberType = m.SerialNumberType
-				if len(m.Units) > 0 {
-					seed.AvailableUnits = m.Units
-					// Ensure unit defaults to smallest unit (Unit1) when SOO line uses a larger unit or matches Unit1
-					if seed.UnitName == "" {
-						seed.UnitID = m.Units[0].UnitID
-						seed.UnitName = m.Units[0].UnitName
-						seed.UnitRatio = m.Units[0].Ratio
-					}
-				}
-			}
+			// Metadata (manage_sn, force_sn, available_units) is enriched lazily on first scan.
 			seeds = append(seeds, seed)
 		}
 	} else {
@@ -673,6 +668,7 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 			if err != nil {
 				return nil, opnameStorageError(err)
 			}
+			s.ensureOpnameLineMetadata(ctx, sess, &line)
 			masked := s.maskOpnameLine(ctx, sess, line)
 			return &opnameScanOutput{Body: struct {
 				MatchType  string                      `json:"match_type"`
@@ -711,6 +707,7 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 			SerialNumberType: det.SerialNumberType,
 			BookQty:          det.WarehouseStock,
 			StockFetched:     true,
+			MetadataFetched:  true,
 			Actor:            receivingActor(ctx),
 			ScannedCode:      code,
 		}, delta)
@@ -761,6 +758,7 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 		if err != nil {
 			return nil, opnameStorageError(err)
 		}
+		s.ensureOpnameLineMetadata(ctx, sess, &line)
 		masked := s.maskOpnameLine(ctx, sess, line)
 		return &opnameScanOutput{Body: struct {
 			MatchType  string                      `json:"match_type"`
@@ -827,6 +825,7 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 		SerialNumberType: det.SerialNumberType,
 		BookQty:          det.WarehouseStock,
 		StockFetched:     true,
+		MetadataFetched:  true,
 		Actor:            receivingActor(ctx),
 		ScannedCode:      code,
 	}, delta)
@@ -959,20 +958,12 @@ func (s *Server) handleRefreshOpnameStock(ctx context.Context, input *opnameRefr
 			}
 			return nil, huma.Error502BadGateway("Unable to refresh Stock Opname Order from Accurate")
 		}
-		metaMap := bulkMetadataByItemID(ctx, provider)
 		for _, line := range soo.Lines {
 			det := accurate.OpnameItemDetail{
 				ID:               line.AccurateItemID,
 				WarehouseStock:   line.BookQty,
 				SerialNumberType: line.SerialNumberType,
 				Units:            line.Units,
-			}
-			if m, ok := metaMap[line.AccurateItemID]; ok {
-				det.ManageSN = m.ManageSN
-				det.ForceSN = m.ForceSN
-				det.ManageExpired = m.ManageExpired
-				det.SerialNumberType = m.SerialNumberType
-				det.Units = m.Units
 			}
 			if err := s.store.RefreshOpnameItemStock(ctx, sess.ID, det); err != nil {
 				return nil, opnameStorageError(err)
@@ -1142,7 +1133,6 @@ func (s *Server) handleBindOpnameOrder(ctx context.Context, input *opnameBindOrd
 		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("Perintah Stok Opname %s belongs to warehouse %s, not %s", soo.Number, soo.WarehouseName, sess.WarehouseName))
 	}
 
-	metaMap := bulkMetadataByItemID(ctx, provider)
 	seeds := make([]storage.OpnameLineSeed, 0, len(soo.Lines))
 	for _, line := range soo.Lines {
 		seed := storage.OpnameLineSeed{
@@ -1159,20 +1149,7 @@ func (s *Server) handleBindOpnameOrder(ctx context.Context, input *opnameBindOrd
 			StockFetched:     true,
 			SerialNumberType: line.SerialNumberType,
 		}
-		if m, ok := metaMap[line.AccurateItemID]; ok {
-			seed.ManageSN = m.ManageSN
-			seed.ForceSN = m.ForceSN
-			seed.ManageExpired = m.ManageExpired
-			seed.SerialNumberType = m.SerialNumberType
-			if len(m.Units) > 0 {
-				seed.AvailableUnits = m.Units
-				if seed.UnitName == "" {
-					seed.UnitID = m.Units[0].UnitID
-					seed.UnitName = m.Units[0].UnitName
-					seed.UnitRatio = m.Units[0].Ratio
-				}
-			}
-		}
+		// Metadata (manage_sn, force_sn, available_units) is enriched lazily on first scan.
 		seeds = append(seeds, seed)
 	}
 
@@ -1208,6 +1185,7 @@ type opnameReviewInput struct {
 	ID   int64 `path:"id"`
 	Body struct {
 		Revision       int64   `json:"revision"`
+
 		TypeAutoNumber int64   `json:"type_auto_number"`
 		TransDate      *string `json:"trans_date,omitempty"`
 		Notes          *string `json:"notes,omitempty"`

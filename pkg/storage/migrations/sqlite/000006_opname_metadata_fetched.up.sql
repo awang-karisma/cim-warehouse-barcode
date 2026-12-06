@@ -1,0 +1,1 @@
+ALTER TABLE opname_lines ADD COLUMN metadata_fetched INTEGER NOT NULL DEFAULT 0;

@@ -70,6 +70,7 @@ type OpnameLine struct {
 	StockFetchedAt   string                    `json:"stock_fetched_at,omitempty"`
 	Notes            string                    `json:"notes"`
 	Serials          []OpnameLineSerial        `json:"serials"`
+	MetadataFetched  bool                      `json:"metadata_fetched"`
 }
 
 // OpnameExportBatch records an Excel export event for incremental batch tracking.
