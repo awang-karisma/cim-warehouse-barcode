@@ -87,13 +87,15 @@ export const dict = {
     "overview": "Overview",
     "operations": "Operations",
     "customersAndAreas": "Customers & Areas",
+    "labelPrinting": "Label Printing",
     "tools": "Tools",
     "integration": "Integration",
     "administration": "Administration"
   },
   "routes": {
     "orderDetails": "Order Details",
-    "console": "Console"
+    "console": "Console",
+    "noPageAccess": "No pages are assigned to your role. Ask an administrator for access."
   },
   "sync": {
     "justNow": "just now",
@@ -375,6 +377,8 @@ export const dict = {
     "create": "Create",
     "update": "Update",
     "delete": "Delete",
+    "export": "Export",
+    "labelPrintPrerequisite": "Accurate document label printing also requires accurate:read.",
     "usersAssigned": "users assigned",
     "filterPlaceholder": "Filter roles...",
     "cannotModifySystemPerms": "System role permissions for this role cannot be modified.",
@@ -589,6 +593,11 @@ export const dict = {
         "searchPlaceholder": "Filter by opname result number or description..."
       }
     }
+  },
+  "labelPrinting": {
+    "accessDeniedTitle": "Access denied",
+    "accessDenied": "You do not have permission to open this label printing page.",
+    "noImportSources": "No Accurate document sources are available to your role."
   },
   "opname": {
     "title": "Stock Opname",

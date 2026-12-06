@@ -2,16 +2,11 @@ import { ROUTES } from '~/routes';
 import { For, Show, type Component, createMemo, onMount } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { A, useLocation, useNavigate } from '@solidjs/router';
-import { useAuth } from '~/auth';
+import { canOpenLabelPrintPage, useAuth } from '~/auth';
+import { LABEL_PRINT_LINKS } from '~/components/barcode/labelPrintLinks';
 import { useI18n } from '~/i18n';
 import {
   IconPackage,
-  IconBarcode,
-  IconFileInvoice,
-  IconPackageImport,
-  IconShoppingCart,
-  IconTruckDelivery,
-  IconClipboardList,
   IconClipboardCheck,
   IconUserCog,
   IconShieldCog,
@@ -119,38 +114,35 @@ export const AppSidebar: Component = () => {
     return items;
   });
 
+  const labelPrintItems = createMemo<NavItem[]>(() =>
+    LABEL_PRINT_LINKS.filter((link) => canOpenLabelPrintPage(auth.hasPermission, link.page)).map((link) => ({
+      href: link.href,
+      label: t(link.labelKey),
+      icon: link.icon,
+      exact: true,
+    }))
+  );
+
+  const toolItems = createMemo<NavItem[]>(() => [
+    ...(canViewReceiving() ? [{ href: ROUTES.receiving, label: t('nav.receiving'), icon: IconPackage }] : []),
+    ...(canViewOpname() ? [{ href: ROUTES.opname, label: t('nav.opname'), icon: IconClipboardCheck }] : []),
+  ]);
+
   const currentNavGroups = createMemo<NavGroup[]>(() => [
-    {
-      label: t('navGroups.tools'),
-      items: [
-        { href: ROUTES.barcode, label: t('nav.barcodePrinter'), icon: IconBarcode, exact: true },
-        { href: ROUTES.purchaseOrders, label: t('nav.purchaseOrders'), icon: IconFileInvoice },
-        { href: ROUTES.receiveItems, label: t('nav.receiveItems'), icon: IconPackageImport },
-        ...(canViewReceiving() ? [{ href: ROUTES.receiving, label: t('nav.receiving'), icon: IconPackage }] : []),
-        ...(canViewOpname() ? [{ href: ROUTES.opname, label: t('nav.opname'), icon: IconClipboardCheck }] : []),
-        { href: ROUTES.salesOrders, label: t('nav.salesOrders'), icon: IconShoppingCart },
-        { href: ROUTES.deliveryOrders, label: t('nav.deliveryOrders'), icon: IconTruckDelivery },
-        { href: ROUTES.stockOpnameOrders, label: t('nav.stockOpnameOrders'), icon: IconClipboardList },
-        { href: ROUTES.stockOpnameResults, label: t('nav.stockOpnameResults'), icon: IconClipboardCheck },
-      ],
-    },
+    ...(labelPrintItems().length > 0
+      ? [{ label: t('navGroups.labelPrinting'), items: labelPrintItems() }]
+      : []),
+    ...(toolItems().length > 0 ? [{ label: t('navGroups.tools'), items: toolItems() }] : []),
     ...(canViewAccurate()
       ? [
           {
             label: t('navGroups.integration'),
-            items: [
-              { href: ROUTES.accurate, label: t('nav.accurateAccount'), icon: IconCloudComputing },
-            ],
+            items: [{ href: ROUTES.accurate, label: t('nav.accurateAccount'), icon: IconCloudComputing }],
           },
         ]
       : []),
     ...(adminItems().length > 0
-      ? [
-          {
-            label: t('navGroups.administration'),
-            items: adminItems(),
-          },
-        ]
+      ? [{ label: t('navGroups.administration'), items: adminItems() }]
       : []),
   ]);
 

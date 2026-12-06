@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/model"
@@ -77,13 +80,25 @@ func TestMigrate(t *testing.T) {
 		t.Errorf("expected %d user permissions, got %d: %v", len(expectedUserPerms), len(userPerms), userPerms)
 	}
 
-	// Verify admin has all permissions
+	// Label-print grants are explicit rollout permissions and are never seeded.
 	adminPerms, err := s.GetPermissionsByRoleName(ctx, "admin")
 	if err != nil {
 		t.Fatalf("failed to get admin permissions: %v", err)
 	}
-	if len(adminPerms) != len(model.AllPermissions) {
-		t.Errorf("expected admin to have %d permissions, got %d", len(model.AllPermissions), len(adminPerms))
+	expectedAdminPerms := make([]string, 0, len(model.AllPermissions))
+	for _, perm := range model.AllPermissions {
+		if !strings.HasPrefix(string(perm), "label_print_") {
+			expectedAdminPerms = append(expectedAdminPerms, string(perm))
+		}
+	}
+	sort.Strings(expectedAdminPerms)
+	if !slices.Equal(adminPerms, expectedAdminPerms) {
+		t.Errorf("unexpected admin permissions: got %v, want %v", adminPerms, expectedAdminPerms)
+	}
+	for _, perm := range userPerms {
+		if strings.HasPrefix(perm, "label_print_") {
+			t.Errorf("user role must not receive label-print permission %q", perm)
+		}
 	}
 
 	// Verify superadmin and guest have 0 permissions stored

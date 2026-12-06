@@ -16,6 +16,30 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
+func (s *Server) requireLabelPrintSource(ctx context.Context, source string) error {
+	var perm model.Permission
+	switch accurate.SourceID(source) {
+	case accurate.SourcePurchaseOrder:
+		perm = model.PermLabelPrintPurchaseOrderRead
+	case accurate.SourceReceiveItem:
+		perm = model.PermLabelPrintReceiveItemRead
+	case accurate.SourceSalesOrder:
+		perm = model.PermLabelPrintSalesOrderRead
+	case accurate.SourceDeliveryOrder:
+		perm = model.PermLabelPrintDeliveryOrderRead
+	case accurate.SourceStockOpnameOrder:
+		perm = model.PermLabelPrintStockOpnameOrderRead
+	case accurate.SourceStockOpnameResult:
+		perm = model.PermLabelPrintStockOpnameResultRead
+	default:
+		return huma.Error404NotFound(fmt.Sprintf("Source adapter '%s' not found", source))
+	}
+	if !s.hasPermission(ctx, perm) {
+		return huma.Error403Forbidden("insufficient permissions")
+	}
+	return nil
+}
+
 func accurateLoginError(err error) error {
 	if errors.Is(err, accurate.ErrSessionExpired) {
 		return huma.Error401Unauthorized(ErrAccurateSessionInvalidatedDetail)
@@ -618,6 +642,9 @@ type AccurateSourceDocumentsOutput struct {
 }
 
 func (s *Server) handleAccurateSourceDocuments(ctx context.Context, input *AccurateSourceDocumentsInput) (*AccurateSourceDocumentsOutput, error) {
+	if err := s.requireLabelPrintSource(ctx, input.Source); err != nil {
+		return nil, err
+	}
 	resolved, resolveErr := s.accountServerForRequest(ctx, accountIDParam(input.AccountID))
 	if resolveErr != nil {
 		return nil, resolveErr
@@ -688,6 +715,9 @@ type AccurateSourceDocumentItemsOutput struct {
 }
 
 func (s *Server) handleAccurateSourceDocumentItems(ctx context.Context, input *AccurateSourceDocumentItemsInput) (*AccurateSourceDocumentItemsOutput, error) {
+	if err := s.requireLabelPrintSource(ctx, input.Source); err != nil {
+		return nil, err
+	}
 	resolved, resolveErr := s.accountServerForRequest(ctx, accountIDParam(input.AccountID))
 	if resolveErr != nil {
 		return nil, resolveErr

@@ -1,4 +1,6 @@
-import { type Component, createEffect, createSignal, For, Show } from 'solid-js';
+import { type Component, createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { canOpenLabelPrintPage, useAuth } from '~/auth';
+import { LABEL_PRINT_LINKS } from '~/components/barcode/labelPrintLinks';
 import { useI18n } from '~/i18n';
 import * as api from '~/api';
 import { handleSessionInvalidated, handleAccurateContextChanged, activeStatus } from '~/stores/accurateAuth';
@@ -27,109 +29,131 @@ interface TransactionDrawerProps {
   isOpen: boolean;
   onClose: () => void;
 }
-
 export const TransactionDrawer: Component<TransactionDrawerProps> = (props) => {
+  const auth = useAuth();
   const { t } = useI18n();
-  const [sources, setSources] = createSignal<AccurateSourceInfo[]>([]);
-  const [selectedSource, setSelectedSource] = createSignal<string>('');
+  const [sources, setSources] = createSignal<AccurateSourceInfo[]>();
+  const [selectedSource, setSelectedSource] = createSignal('');
   const [documents, setDocuments] = createSignal<AccurateDocumentHeader[]>([]);
   const [pagination, setPagination] = createSignal<AccuratePagination>({ page: 1, pageCount: 1, pageSize: 20, rowCount: 0 });
   const [selectedDoc, setSelectedDoc] = createSignal<AccurateDocumentHeader | null>(null);
   const [docItems, setDocItems] = createSignal<AccurateNormalizedItem[]>([]);
   const [selectedItemIndices, setSelectedItemIndices] = createSignal<Set<number>>(new Set());
-
   const [searchQuery, setSearchQuery] = createSignal('');
   const [fromDate, setFromDate] = createSignal('');
   const [toDate, setToDate] = createSignal('');
-
   const [isLoading, setIsLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
-	let listRequestToken = 0;
-	let detailRequestToken = 0;
-	let observedContext = '';
-	createEffect(() => {
-		const context = `${activeStatus().accountId ?? ''}:${activeStatus().database?.id ?? ''}`;
-		if (context !== observedContext) {
-			observedContext = context;
-			listRequestToken++; detailRequestToken++;
-			setSources([]); setSelectedSource(''); setDocuments([]); setSelectedDoc(null); setDocItems([]); setSelectedItemIndices(new Set<number>()); setPagination({page:1,pageCount:1,pageSize:20,rowCount:0}); setIsLoading(false);
-		}
-	});
+  let listRequestToken = 0;
+  let detailRequestToken = 0;
+  let observedContext = '';
+  let disposed = false;
+  const canUseSource = (source: string): boolean => {
+    const link = LABEL_PRINT_LINKS.find((entry) => entry.page !== 'manual' && entry.page === source);
+    return Boolean(link && canOpenLabelPrintPage(auth.hasPermission, link.page));
+  };
+  const resetSourceSelection = () => {
+    listRequestToken++;
+    detailRequestToken++;
+    setSelectedSource('');
+    setDocuments([]);
+    setSelectedDoc(null);
+    setDocItems([]);
+    setSelectedItemIndices(new Set<number>());
+    setPagination({ page: 1, pageCount: 1, pageSize: 20, rowCount: 0 });
+    setIsLoading(false);
+  };
 
-
-	createEffect(() => {
-		if (props.isOpen && sources().length === 0) {
-			void (async () => {
-				try {
-					const accountID = activeStatus().accountId;
-					const databaseID = activeStatus().database?.id;
-					if (!accountID || !databaseID) { setError(t('accurate.noActiveAccount')); return; }
-					const list = await api.getAccurateSources(accountID);
-					if (activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
-					setSources(list);
-				} catch (err) { setError(err instanceof Error ? err.message : t('barcode.fetchSourcesFailed')); }
-			})();
-		}
-	});
+  createEffect(() => {
+    const context = `${activeStatus().accountId ?? ''}:${activeStatus().database?.id ?? ''}`;
+    if (context !== observedContext) {
+      observedContext = context;
+      setSources(undefined);
+      resetSourceSelection();
+    }
+  });
+  createEffect(() => {
+    const source = selectedSource();
+    if (source && !canUseSource(source)) resetSourceSelection();
+  });
+  createEffect(() => {
+    if (!props.isOpen || sources() !== undefined) return;
+    void (async () => {
+      try {
+        const accountID = activeStatus().accountId;
+        const databaseID = activeStatus().database?.id;
+        if (!accountID || !databaseID) {
+          setError(t('accurate.noActiveAccount'));
+          return;
+        }
+        const list = await api.getAccurateSources(accountID);
+        if (disposed || activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
+        setSources(list);
+      } catch (err) {
+        if (disposed) return;
+        setError(err instanceof Error ? err.message : t('barcode.fetchSourcesFailed'));
+      }
+    })();
+  });
+  onCleanup(() => {
+    disposed = true;
+    listRequestToken++;
+    detailRequestToken++;
+    props.onClose();
+  });
 
   const formatToAccurateDate = (d: string) => {
     if (!d) return '';
     const parts = d.split('-');
-    if (parts.length === 3 && parts[0].length === 4) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    }
-    return d;
+    return parts.length === 3 && parts[0].length === 4 ? `${parts[2]}/${parts[1]}/${parts[0]}` : d;
   };
-
+  const isPermissionError = (err: unknown) => err instanceof api.ApiError && err.status === 403 && err.message.includes('insufficient permissions');
   const fetchDocuments = async (sourceId: string, page = 1) => {
-    if (!sourceId) return;
+    if (!sourceId || !canUseSource(sourceId)) return;
     const accountID = activeStatus().accountId;
     const databaseID = activeStatus().database?.id;
     if (!accountID || !databaseID) { setDocuments([]); setError(t('accurate.noActiveAccount')); return; }
     const token = ++listRequestToken;
+    const isCurrentRequest = () => token === listRequestToken && activeStatus().accountId === accountID && activeStatus().database?.id === databaseID && canUseSource(sourceId);
     setIsLoading(true); setError(null); setSelectedDoc(null); setDocItems([]); setSelectedItemIndices(new Set<number>());
     try {
-      const res = await api.getAccurateSourceDocuments(sourceId, {
-        q: searchQuery(), from: formatToAccurateDate(fromDate()), to: formatToAccurateDate(toDate()), page, pageSize: 20, accountId: accountID,
-      });
-      if (token !== listRequestToken || activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
+      const res = await api.getAccurateSourceDocuments(sourceId, { q: searchQuery(), from: formatToAccurateDate(fromDate()), to: formatToAccurateDate(toDate()), page, pageSize: 20, accountId: accountID });
+      if (!isCurrentRequest()) return;
       setDocuments(res.documents); setPagination(res.pagination);
     } catch (err) {
-      if (token !== listRequestToken || activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
+      if (!isCurrentRequest()) return;
       if (err instanceof api.ApiError && err.status === 401) handleSessionInvalidated(err.message);
-		if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) { await handleAccurateContextChanged(accountID); setError(t('accurate.contextChanged')); }
+      else if (isPermissionError(err)) setError(t('labelPrinting.accessDenied'));
+      else if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) { await handleAccurateContextChanged(accountID); if (!isCurrentRequest()) return; setError(t('accurate.contextChanged')); }
       else setError(err instanceof Error ? err.message : t('barcode.loadDocumentsFailed'));
-    } finally { if (token === listRequestToken) setIsLoading(false); }
+    } finally { if (isCurrentRequest()) setIsLoading(false); }
   };
-
   const handleSelectDoc = async (doc: AccurateDocumentHeader) => {
-    const currentSource = selectedSource();
+    const source = selectedSource();
+    if (!source || !canUseSource(source)) return;
     const accountID = activeStatus().accountId;
     const databaseID = activeStatus().database?.id;
     if (!accountID || !databaseID) { setDocItems([]); setError(t('accurate.noActiveAccount')); return; }
-    setSelectedDoc(doc); setIsLoading(true); setError(null); setDocItems([]); setSelectedItemIndices(new Set<number>());
     const token = ++detailRequestToken;
+    const isCurrentRequest = () => token === detailRequestToken && selectedSource() === source && activeStatus().accountId === accountID && activeStatus().database?.id === databaseID && canUseSource(source);
+    setSelectedDoc(doc); setIsLoading(true); setError(null); setDocItems([]); setSelectedItemIndices(new Set<number>());
     try {
-      const items = await api.getAccurateSourceDocumentItems(currentSource, doc.id, accountID);
-      if (token !== detailRequestToken || selectedSource() !== currentSource || activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
-      setDocItems(items); setSelectedItemIndices(new Set(items.map((_, i) => i)));
+      const items = await api.getAccurateSourceDocumentItems(source, doc.id, accountID);
+      if (!isCurrentRequest()) return;
+      setDocItems(items); setSelectedItemIndices(new Set(items.map((_, index) => index)));
     } catch (err) {
-      if (token !== detailRequestToken || selectedSource() !== currentSource || activeStatus().accountId !== accountID || activeStatus().database?.id !== databaseID) return;
+      if (!isCurrentRequest()) return;
       if (err instanceof api.ApiError && err.status === 401) handleSessionInvalidated(err.message);
-		if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) { await handleAccurateContextChanged(accountID); setError(t('accurate.contextChanged')); }
+      else if (isPermissionError(err)) setError(t('labelPrinting.accessDenied'));
+      else if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) { await handleAccurateContextChanged(accountID); if (!isCurrentRequest()) return; setError(t('accurate.contextChanged')); }
       else setError(err instanceof Error ? err.message : t('barcode.loadDocItemsFailed'));
-    } finally { if (token === detailRequestToken) setIsLoading(false); }
+    } finally { if (isCurrentRequest()) setIsLoading(false); }
   };
-
-
   const handleAddItems = () => {
-    const selected = docItems().filter((_, i) => selectedItemIndices().has(i));
-    addNormalizedItems(selected);
-    setSelectedDoc(null);
-    setDocItems([]);
-    setSelectedItemIndices(new Set<number>());
-    props.onClose();
+    if (!canUseSource(selectedSource())) return;
+    addNormalizedItems(docItems().filter((_, index) => selectedItemIndices().has(index)));
+    setSelectedDoc(null); setDocItems([]); setSelectedItemIndices(new Set<number>()); props.onClose();
   };
 
   return (
@@ -148,29 +172,34 @@ export const TransactionDrawer: Component<TransactionDrawerProps> = (props) => {
 			<Show when={!activeStatus().accountId}><p class="mt-1 text-xs text-muted-foreground">{t('accurate.noActiveAccount')}</p></Show>
           </SheetHeader>
 
-          {/* Source Tabs */}
-          <div class="mt-4 flex flex-wrap gap-1.5">
-            <For each={sources()}>
-              {(src) => (
-                <Button
-                  variant={selectedSource() === src.id ? 'default' : 'outline'}
-                  size="sm"
-                  disabled={!src.available}
-                  onClick={() => {
-                    if (selectedSource() === src.id && !selectedDoc()) return;
-                    setSelectedSource(src.id);
-                    setSelectedDoc(null);
-                    setDocItems([]);
-                    setSelectedItemIndices(new Set<number>());
-                    void fetchDocuments(src.id, 1);
-                  }}
-                  class="text-xs h-8"
-                >
-                  {src.name.split(' (')[0]}
-                </Button>
-              )}
-            </For>
-          </div>
+          <Show when={(sources() ?? []).filter((src) => canUseSource(src.id)).length > 0} fallback={
+            <Show when={sources() !== undefined && !error()}>
+              <p class="mt-4 text-xs text-muted-foreground">{t('labelPrinting.noImportSources')}</p>
+            </Show>
+          }>
+            <div class="mt-4 flex flex-wrap gap-1.5">
+              <For each={(sources() ?? []).filter((src) => canUseSource(src.id))}>
+                {(src) => (
+                  <Button
+                    variant={selectedSource() === src.id ? 'default' : 'outline'}
+                    size="sm"
+                    disabled={!src.available}
+                    onClick={() => {
+                      if (selectedSource() === src.id && !selectedDoc()) return;
+                      setSelectedSource(src.id);
+                      setSelectedDoc(null);
+                      setDocItems([]);
+                      setSelectedItemIndices(new Set<number>());
+                      void fetchDocuments(src.id, 1);
+                    }}
+                    class="text-xs h-8"
+                  >
+                    {src.name.split(' (')[0]}
+                  </Button>
+                )}
+              </For>
+            </div>
+          </Show>
 
           {/* Filter Bar (only when source is selected and document is not selected) */}
           <Show when={Boolean(selectedSource() && !selectedDoc())}>

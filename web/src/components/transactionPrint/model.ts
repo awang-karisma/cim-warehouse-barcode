@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import * as api from '~/api';
 import { QTY_MODE } from '~/domain';
 import {
@@ -36,7 +36,8 @@ function normalizeStatusValue(raw: string | undefined): string {
 }
 
 export function createTransactionPrintStore(
-  config: TransactionSourceConfig
+  config: TransactionSourceConfig,
+  accessDeniedMessage: string
 ): TransactionPrintStore {
   const [searchQuery, setSearchQuery] = createSignal('');
   const [statusFilter, setStatusFilter] = createSignal('all');
@@ -78,6 +79,11 @@ export function createTransactionPrintStore(
   let listToken = 0;
   const itemTokens = new Map<number, number>();
   let observedContext = '';
+
+  onCleanup(() => {
+    listToken++;
+    itemTokens.clear();
+  });
 
   const seedSampleDocuments = () => {
     const samples = config.sampleDocuments ?? [];
@@ -213,6 +219,9 @@ export function createTransactionPrintStore(
       }
       if (err instanceof api.ApiError && err.status === 401) {
         handleSessionInvalidated(err.message);
+      } else if (err instanceof api.ApiError && err.status === 403 && err.message.includes('insufficient permissions')) {
+        setDocItemsError((prev) => ({ ...prev, [docId]: accessDeniedMessage }));
+        return;
       } else if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) {
         await handleAccurateContextChanged(accountID);
       }
@@ -293,6 +302,9 @@ export function createTransactionPrintStore(
       }
       if (err instanceof api.ApiError && err.status === 401) {
         handleSessionInvalidated(err.message);
+      } else if (err instanceof api.ApiError && err.status === 403 && err.message.includes('insufficient permissions')) {
+        setDocsError(accessDeniedMessage);
+        return;
       } else if (err instanceof api.ApiError && (err.status === 409 || err.status === 403)) {
         await handleAccurateContextChanged(accountID);
       }

@@ -98,7 +98,7 @@ func (s *Server) registerScanRoutes(api huma.API) {
 }
 
 func (s *Server) handleScanLookup(ctx context.Context, input *scanLookupInput) (*scanLookupOutput, error) {
-	if !s.hasOpnamePermission(ctx, model.PermAccurateRead) {
+	if !s.hasPermission(ctx, model.PermAccurateRead) {
 		return nil, huma.Error403Forbidden("Missing permission: accurate:read")
 	}
 	code := strings.TrimSpace(input.Code)
@@ -173,7 +173,7 @@ func (s *Server) handleScanLookup(ctx context.Context, input *scanLookupInput) (
 }
 
 func (s *Server) handleListBarcodeAliases(ctx context.Context, input *listBarcodeAliasesInput) (*listBarcodeAliasesOutput, error) {
-	if !s.hasOpnamePermission(ctx, model.PermAccurateRead) {
+	if !s.hasPermission(ctx, model.PermAccurateRead) {
 		return nil, huma.Error403Forbidden("Missing permission: accurate:read")
 	}
 	if input.AccountID <= 0 || input.DatabaseID <= 0 {
@@ -189,7 +189,7 @@ func (s *Server) handleListBarcodeAliases(ctx context.Context, input *listBarcod
 }
 
 func (s *Server) handleUpsertBarcodeAlias(ctx context.Context, input *upsertBarcodeAliasInput) (*upsertBarcodeAliasOutput, error) {
-	if !s.hasOpnamePermission(ctx, model.PermAccurateRead) {
+	if !s.hasPermission(ctx, model.PermAccurateRead) {
 		return nil, huma.Error403Forbidden("Missing permission: accurate:read")
 	}
 	if input.Body.AccountID <= 0 || input.Body.DatabaseID <= 0 || strings.TrimSpace(input.Body.Barcode) == "" || input.Body.AccurateItemID <= 0 {
@@ -215,7 +215,7 @@ func (s *Server) handleUpsertBarcodeAlias(ctx context.Context, input *upsertBarc
 }
 
 func (s *Server) handleDeleteBarcodeAlias(ctx context.Context, input *deleteBarcodeAliasInput) (*struct{}, error) {
-	if !s.hasOpnamePermission(ctx, model.PermAccurateRead) {
+	if !s.hasPermission(ctx, model.PermAccurateRead) {
 		return nil, huma.Error403Forbidden("Missing permission: accurate:read")
 	}
 	if err := s.store.DeleteItemBarcode(ctx, input.ID); err != nil {

@@ -34,24 +34,6 @@ func opnameStorageError(err error) error {
 	return huma.Error500InternalServerError("Failed to process Stock Opname operation")
 }
 
-func (s *Server) hasOpnamePermission(ctx context.Context, perm model.Permission) bool {
-	if s.appConfig == nil || s.appConfig.GoogleClientID == "" {
-		return true
-	}
-	claims := claimsFromContext(ctx)
-	if claims == nil {
-		return false
-	}
-	if model.UserRole(claims.Role) == model.RoleSuperadmin || s.appConfig.IsSuperadmin(claims.Email) {
-		return true
-	}
-	for _, p := range claims.Permissions {
-		if p == string(perm) {
-			return true
-		}
-	}
-	return false
-}
 
 func (s *Server) maskOpnameSession(ctx context.Context, sess model.OpnameSession) model.OpnameSession {
 	_ = ctx
@@ -486,7 +468,7 @@ func (s *Server) handleCreateOpnameSession(ctx context.Context, input *opnameCre
 	}
 
 	blindMode := true
-	if input.Body.BlindMode != nil && s.hasOpnamePermission(ctx, model.PermOpnameReview) {
+	if input.Body.BlindMode != nil && s.hasPermission(ctx, model.PermOpnameReview) {
 		blindMode = *input.Body.BlindMode
 	}
 
@@ -597,7 +579,7 @@ func (s *Server) handleGetOpnameSession(ctx context.Context, input *opnameIDInpu
 }
 
 func (s *Server) handleTakeOverOpnameLock(ctx context.Context, input *opnameIDInput) (*opnameSessionWithLockOutput, error) {
-	allowOther := s.hasOpnamePermission(ctx, model.PermOpnameReview)
+	allowOther := s.hasPermission(ctx, model.PermOpnameReview)
 	sess, token, err := s.store.TakeOverOpnameLock(ctx, input.ID, receivingActor(ctx), allowOther)
 	if err != nil {
 		return nil, opnameStorageError(err)

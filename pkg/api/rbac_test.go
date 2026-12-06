@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/api"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/auth"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/config"
@@ -106,6 +107,115 @@ func (e *testEnv) makeRequest(method, path string, body []byte, token string) *h
 		panic(fmt.Sprintf("fiber test request failed: %v", err))
 	}
 	return resp
+}
+
+func TestLabelPrintSourcePermissions(t *testing.T) {
+	env := setupTestServer(t, true)
+	ctx := context.Background()
+	role, err := env.store.CreateRole(ctx, "label_printer", "Label source test role")
+	if err != nil {
+		t.Fatalf("CreateRole failed: %v", err)
+	}
+	userToken := env.createUserToken(t, "label@example.com", "Label Printer", role.Name)
+	superToken := env.createUserToken(t, "super@example.com", "Super Admin", "user")
+	adminToken := env.createUserToken(t, "admin@example.com", "Admin", "admin")
+
+	type sourceGrant struct {
+		source string
+		perm   model.Permission
+	}
+	sources := []sourceGrant{
+		{string(accurate.SourcePurchaseOrder), model.PermLabelPrintPurchaseOrderRead},
+		{string(accurate.SourceReceiveItem), model.PermLabelPrintReceiveItemRead},
+		{string(accurate.SourceSalesOrder), model.PermLabelPrintSalesOrderRead},
+		{string(accurate.SourceDeliveryOrder), model.PermLabelPrintDeliveryOrderRead},
+		{string(accurate.SourceStockOpnameOrder), model.PermLabelPrintStockOpnameOrderRead},
+		{string(accurate.SourceStockOpnameResult), model.PermLabelPrintStockOpnameResultRead},
+	}
+	pathsFor := func(source string) []string {
+		return []string{
+			fmt.Sprintf("/api/v1/accurate/sources/%s/documents", source),
+			fmt.Sprintf("/api/v1/accurate/sources/%s/documents/7/items", source),
+		}
+	}
+	assertStatus := func(token, path string, want int) {
+		t.Helper()
+		resp := env.makeRequest(http.MethodGet, path, nil, token)
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("GET %s returned %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+	setPermissions := func(perms []string) error {
+		if err := env.store.SetRolePermissions(ctx, role.ID, perms); err != nil {
+			return err
+		}
+		env.permCache.Invalidate(role.Name)
+		return nil
+	}
+
+	for i, tc := range sources {
+		t.Run(tc.source, func(t *testing.T) {
+			for _, path := range pathsFor(tc.source) {
+				if err := setPermissions([]string{string(model.PermAccurateRead)}); err != nil {
+					t.Fatalf("set accurate-only permissions: %v", err)
+				}
+				assertStatus(userToken, path, http.StatusForbidden)
+
+				if err := setPermissions([]string{string(tc.perm)}); err != nil {
+					t.Fatalf("set source-only permissions: %v", err)
+				}
+				assertStatus(userToken, path, http.StatusForbidden)
+
+				other := sources[(i+1)%len(sources)].perm
+				if err := setPermissions([]string{string(model.PermAccurateRead), string(other)}); err != nil {
+					t.Fatalf("set different source permissions: %v", err)
+				}
+				assertStatus(userToken, path, http.StatusForbidden)
+
+				if err := setPermissions([]string{string(model.PermAccurateRead), string(tc.perm)}); err != nil {
+					t.Fatalf("set matching source permissions: %v", err)
+				}
+				assertStatus(userToken, path, http.StatusConflict)
+			}
+		})
+	}
+
+	permissionPayload, err := json.Marshal(map[string]any{"permissions": []string{string(model.PermAccurateRead), string(model.PermLabelPrintPurchaseOrderRead)}})
+	if err != nil {
+		t.Fatalf("marshal permissions: %v", err)
+	}
+	resp := env.makeRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/roles/%d/permissions", role.ID), permissionPayload, superToken)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("grant via role endpoint returned %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	assertStatus(userToken, "/api/v1/accurate/sources/purchase-order/documents", http.StatusConflict)
+
+	revokePayload, err := json.Marshal(map[string]any{"permissions": []string{string(model.PermAccurateRead)}})
+	if err != nil {
+		t.Fatalf("marshal revoked permissions: %v", err)
+	}
+	resp = env.makeRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/roles/%d/permissions", role.ID), revokePayload, superToken)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke via role endpoint returned %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	assertStatus(userToken, "/api/v1/accurate/sources/purchase-order/documents", http.StatusForbidden)
+
+	assertStatus(adminToken, "/api/v1/accurate/sources/purchase-order/documents", http.StatusForbidden)
+	assertStatus(superToken, "/api/v1/accurate/sources/purchase-order/documents", http.StatusConflict)
+	if err := setPermissions([]string{string(model.PermAccurateRead)}); err != nil {
+		t.Fatalf("set unknown-source permissions: %v", err)
+	}
+	assertStatus(userToken, "/api/v1/accurate/sources/not-a-source/documents", http.StatusNotFound)
+
+	bypass := setupTestServer(t, false)
+	resp = bypass.makeRequest(http.MethodGet, "/api/v1/accurate/sources/purchase-order/documents", nil, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("bypass source request returned %d, want %d", resp.StatusCode, http.StatusConflict)
+	}
 }
 
 func TestAuthBypassMode(t *testing.T) {

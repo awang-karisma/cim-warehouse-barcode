@@ -45,6 +45,25 @@ func claimsFromContext(ctx context.Context) *auth.Claims {
 	return nil
 }
 
+func (s *Server) hasPermission(ctx context.Context, perm model.Permission) bool {
+	if s.appConfig == nil || s.appConfig.GoogleClientID == "" {
+		return true
+	}
+	claims := claimsFromContext(ctx)
+	if claims == nil {
+		return false
+	}
+	if model.UserRole(claims.Role) == model.RoleSuperadmin || s.appConfig.IsSuperadmin(claims.Email) {
+		return true
+	}
+	for _, p := range claims.Permissions {
+		if p == string(perm) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) requirePermission(c fiber.Ctx, perm string) error {
 	if s.appConfig == nil || s.appConfig.GoogleClientID == "" {
 		return nil

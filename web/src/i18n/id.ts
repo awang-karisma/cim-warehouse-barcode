@@ -86,13 +86,15 @@ export const dict: RawDictionary = {
     "overview": "Ringkasan",
     "operations": "Operasional",
     "customersAndAreas": "Pelanggan & Area",
+    "labelPrinting": "Pencetakan Label",
     "tools": "Alat",
     "integration": "Integrasi",
     "administration": "Administrasi"
   },
   "routes": {
     "orderDetails": "Detail Pesanan",
-    "console": "Konsol"
+    "console": "Konsol",
+    "noPageAccess": "Tidak ada halaman yang ditetapkan untuk peran Anda. Hubungi administrator untuk mendapatkan akses."
   },
   "sync": {
     "justNow": "baru saja",
@@ -374,6 +376,8 @@ export const dict: RawDictionary = {
     "create": "Create",
     "update": "Update",
     "delete": "Delete",
+    "export": "Ekspor",
+    "labelPrintPrerequisite": "Pencetakan label dari dokumen Accurate juga memerlukan izin accurate:read.",
     "usersAssigned": "pengguna terhubung",
     "filterPlaceholder": "Filter peran...",
     "cannotModifySystemPerms": "Izin peran sistem untuk peran ini tidak dapat diubah.",
@@ -588,6 +592,11 @@ export const dict: RawDictionary = {
         "searchPlaceholder": "Filter menurut nomor hasil opname atau keterangan..."
       }
     }
+  },
+  "labelPrinting": {
+    "accessDeniedTitle": "Akses ditolak",
+    "accessDenied": "Anda tidak memiliki izin untuk membuka halaman pencetakan label ini.",
+    "noImportSources": "Tidak ada sumber dokumen Accurate yang tersedia untuk peran Anda."
   },
   "opname": {
     "title": "Stok Opname",

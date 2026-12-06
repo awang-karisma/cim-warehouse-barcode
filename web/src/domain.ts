@@ -18,12 +18,32 @@ export type BarcodeHeight = (typeof BARCODE_HEIGHT)[keyof typeof BARCODE_HEIGHT]
 export type FontSize = (typeof FONT_SIZE)[keyof typeof FONT_SIZE];
 export type QtyMode = (typeof QTY_MODE)[keyof typeof QTY_MODE];
 
+export const LABEL_PRINT_RESOURCES = {
+  manual: 'label_print_manual',
+  [ACCURATE_SOURCE.PURCHASE_ORDER]: 'label_print_purchase_order',
+  [ACCURATE_SOURCE.RECEIVE_ITEM]: 'label_print_receive_item',
+  [ACCURATE_SOURCE.SALES_ORDER]: 'label_print_sales_order',
+  [ACCURATE_SOURCE.DELIVERY_ORDER]: 'label_print_delivery_order',
+  [ACCURATE_SOURCE.STOCK_OPNAME_ORDER]: 'label_print_stock_opname_order',
+  [ACCURATE_SOURCE.STOCK_OPNAME_RESULT]: 'label_print_stock_opname_result',
+} as const;
+
+export type LabelPrintPage = keyof typeof LABEL_PRINT_RESOURCES;
+
 export const PERMISSION_RESOURCES = {
   design: { label: 'Page Designs', verbs: ['read', 'create', 'update', 'delete'] },
   preset: { label: 'Label Presets', verbs: ['read', 'create', 'update', 'delete'] },
   accurate: { label: 'Accurate Online', verbs: ['read', 'create', 'update', 'delete'] },
 	accurate_account: { label: 'Accurate Accounts', verbs: ['read', 'create', 'update', 'delete'] },
   receiving: { label: 'Warehouse Receiving', verbs: ['read', 'write', 'review', 'submit'] },
+  opname: { label: 'Stock Opname', verbs: ['read', 'write', 'review', 'export', 'submit'] },
+  [LABEL_PRINT_RESOURCES.manual]: { label: 'Barcode Printer', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.PURCHASE_ORDER]]: { label: 'Purchase Orders', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.RECEIVE_ITEM]]: { label: 'Receive Items', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.SALES_ORDER]]: { label: 'Sales Orders', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.DELIVERY_ORDER]]: { label: 'Delivery Orders', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.STOCK_OPNAME_ORDER]]: { label: 'Stock Opname Orders', verbs: ['read'] },
+  [LABEL_PRINT_RESOURCES[ACCURATE_SOURCE.STOCK_OPNAME_RESULT]]: { label: 'Stock Opname Results', verbs: ['read'] },
   user: { label: 'User Management', verbs: ['read', 'create', 'update', 'delete'] },
   role: { label: 'Role Management', verbs: ['read', 'create', 'update', 'delete'] },
   system: { label: 'System', verbs: ['read'] },

@@ -8,7 +8,8 @@ import {
   onCleanup,
   Show,
 } from 'solid-js';
-import { PermissionGuard } from '~/auth';
+import { canOpenLabelPrintPage, PermissionGuard, useAuth } from '~/auth';
+import { LABEL_PRINT_LINKS } from '~/components/barcode/labelPrintLinks';
 import { QTY_MODE } from '~/domain';
 import * as api from '~/api';
 import { Button } from '~/components/ui/button';
@@ -56,6 +57,10 @@ import { setIsSearchOpen, setIsTransactionOpen } from './drawerState';
 
 export const QueueTab: Component = () => {
   const { t } = useI18n();
+  const auth = useAuth();
+  const canImportTransactions = () => LABEL_PRINT_LINKS.some(
+    (link) => link.page !== 'manual' && canOpenLabelPrintPage(auth.hasPermission, link.page)
+  );
 
   let searchInputRef: HTMLInputElement | undefined;
   let searchContainerRef: HTMLDivElement | undefined;
@@ -324,7 +329,6 @@ export const QueueTab: Component = () => {
               </Show>
             </div>
 
-            {/* Import buttons: enabled only while the global Accurate status (sidebar indicator / accurateAuth store) is connected */}
             <div class="flex items-center gap-2 flex-wrap">
               <Show when={activeStatus().connected}>
                 <PermissionGuard permission="accurate:read">
@@ -337,16 +341,17 @@ export const QueueTab: Component = () => {
                     <IconPackage class="size-3.5" />
                     <span>{t('barcode.accurateItems')}</span>
                   </Button>
-
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setIsTransactionOpen(true)}
-                    class="h-9 gap-1 text-xs"
-                  >
-                    <IconFileInvoice class="size-3.5" />
-                    <span>{t('barcode.loadPoDo')}</span>
-                  </Button>
+                  <Show when={canImportTransactions()}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsTransactionOpen(true)}
+                      class="h-9 gap-1 text-xs"
+                    >
+                      <IconFileInvoice class="size-3.5" />
+                      <span>{t('barcode.loadPoDo')}</span>
+                    </Button>
+                  </Show>
                 </PermissionGuard>
               </Show>
             </div>

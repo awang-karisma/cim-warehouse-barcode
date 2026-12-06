@@ -1,6 +1,6 @@
-import { USER_ROLE } from '~/domain';
+import { LABEL_PRINT_RESOURCES, USER_ROLE } from '~/domain';
 
-import type { UserRole } from "~/domain";
+import type { LabelPrintPage, UserRole } from "~/domain";
 
 import {
   createContext,
@@ -39,6 +39,13 @@ export interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue>();
+
+export function canOpenLabelPrintPage(
+  hasPermission: AuthContextValue['hasPermission'],
+  page: LabelPrintPage
+): boolean {
+  return hasPermission(`${LABEL_PRINT_RESOURCES[page]}:read`) && (page === 'manual' || hasPermission('accurate:read'));
+}
 
 export const AuthProvider: ParentComponent = (props) => {
   // undefined = initial loading state, null = unauthenticated, AuthUser = authenticated

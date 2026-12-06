@@ -52,8 +52,8 @@ import {
   IconShieldCheck,
 } from '@tabler/icons-solidjs';
 
-type Verb = 'read' | 'create' | 'update' | 'delete' | 'write' | 'review' | 'submit';
-const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete', 'write', 'review', 'submit'];
+type Verb = 'read' | 'create' | 'update' | 'delete' | 'write' | 'review' | 'export' | 'submit';
+const ALL_VERBS: Verb[] = ['read', 'create', 'update', 'delete', 'write', 'review', 'export', 'submit'];
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
@@ -87,6 +87,8 @@ export const RoleManagement: Component = () => {
         return 'Write';
       case 'review':
         return 'Review';
+      case 'export':
+        return t('roleManagement.export');
       case 'submit':
         return 'Submit';
     }
@@ -579,6 +581,7 @@ export const RoleManagement: Component = () => {
                   </Show>
 
                   {/* Permission Matrix Grid/Table */}
+                  <p class="text-xs text-muted-foreground">{t('roleManagement.labelPrintPrerequisite')}</p>
                   <div class="rounded-md border border-border overflow-hidden">
                     <Table>
                       <TableHeader class="bg-muted/40">
@@ -600,7 +603,7 @@ export const RoleManagement: Component = () => {
                             return (
                               <TableRow class="hover:bg-muted/30">
                                 <TableCell class="font-medium text-xs text-foreground py-2.5">
-									<div>{resKey === 'accurate_account' ? t('roleManagement.accurateAccountResource') : resVal.label}</div>
+									<div>{resKey === 'accurate_account' ? t('roleManagement.accurateAccountResource') : resKey === 'opname' ? t('opname.title') : resVal.label}</div>
                                   <div class="text-[10px] text-muted-foreground font-mono">{resKey}</div>
                                 </TableCell>
                                 <For each={ALL_VERBS}>

@@ -43,6 +43,15 @@ const (
 	PermOpnameReview Permission = "opname:review"
 	PermOpnameExport Permission = "opname:export"
 	PermOpnameSubmit Permission = "opname:submit"
+	// Label printing pages. Document sources also require accurate:read.
+	PermLabelPrintManualRead            Permission = "label_print_manual:read"
+	PermLabelPrintPurchaseOrderRead     Permission = "label_print_purchase_order:read"
+	PermLabelPrintReceiveItemRead       Permission = "label_print_receive_item:read"
+	PermLabelPrintSalesOrderRead        Permission = "label_print_sales_order:read"
+	PermLabelPrintDeliveryOrderRead     Permission = "label_print_delivery_order:read"
+	PermLabelPrintStockOpnameOrderRead  Permission = "label_print_stock_opname_order:read"
+	PermLabelPrintStockOpnameResultRead Permission = "label_print_stock_opname_result:read"
+
 	// User management (admin)
 	PermUserRead   Permission = "user:read"
 	PermUserCreate Permission = "user:create" // approve guest
@@ -67,6 +76,9 @@ var AllPermissions = []Permission{
 	PermAccurateAccountRead, PermAccurateAccountCreate, PermAccurateAccountUpdate, PermAccurateAccountDelete,
 	PermReceivingRead, PermReceivingWrite, PermReceivingReview, PermReceivingSubmit,
 	PermOpnameRead, PermOpnameWrite, PermOpnameReview, PermOpnameExport, PermOpnameSubmit,
+	PermLabelPrintManualRead, PermLabelPrintPurchaseOrderRead, PermLabelPrintReceiveItemRead,
+	PermLabelPrintSalesOrderRead, PermLabelPrintDeliveryOrderRead, PermLabelPrintStockOpnameOrderRead,
+	PermLabelPrintStockOpnameResultRead,
 	PermUserRead, PermUserCreate, PermUserUpdate, PermUserDelete,
 	PermRoleRead, PermRoleCreate, PermRoleUpdate, PermRoleDelete,
 	PermSystemRead,

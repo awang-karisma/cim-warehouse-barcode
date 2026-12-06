@@ -18,6 +18,8 @@ import {
   CardTitle,
 } from '~/components/ui/card';
 import { QTY_MODE } from '~/domain';
+import { canOpenLabelPrintPage, useAuth } from '~/auth';
+import { LabelPrintRouteGuard } from '~/components/barcode/LabelPrintRouteGuard';
 import { useI18n } from '~/i18n';
 import { ROUTES } from '~/routes';
 import { getEffectiveConfig, qtyMode } from '~/stores/barcodeConfig';
@@ -39,11 +41,16 @@ export interface TransactionPrintWorkspaceProps {
   config: TransactionSourceConfig;
 }
 
-export const TransactionPrintWorkspace: Component<TransactionPrintWorkspaceProps> = (
-  props
-) => {
+export const TransactionPrintWorkspace: Component<TransactionPrintWorkspaceProps> = (props) => (
+  <LabelPrintRouteGuard page={props.config.source}>
+    <AuthorizedTransactionPrintWorkspace config={props.config} />
+  </LabelPrintRouteGuard>
+);
+
+const AuthorizedTransactionPrintWorkspace: Component<TransactionPrintWorkspaceProps> = (props) => {
   const { t } = useI18n();
-  const store = createTransactionPrintStore(props.config);
+  const auth = useAuth();
+  const store = createTransactionPrintStore(props.config, t('labelPrinting.accessDenied'));
   const [mobileStep, setMobileStep] = createSignal<'orders' | 'items'>('orders');
 
   const filtered = () => store.filteredDocuments();
@@ -116,18 +123,20 @@ export const TransactionPrintWorkspace: Component<TransactionPrintWorkspaceProps
               </p>
             </div>
 
-            <Button
-              as={A}
-              href={ROUTES.barcode}
-              variant="outline"
-              size="sm"
-              class="h-9 shrink-0 gap-1.5 text-xs"
-            >
-              <IconArrowLeft class="size-4" />
-              <span class="hidden sm:inline">{t('transactionPrint.backToBarcode')}</span>
-              <span class="sm:hidden">{t('common.back')}</span>
-            </Button>
-          </div>
+            <Show when={canOpenLabelPrintPage(auth.hasPermission, 'manual')}>
+              <Button
+                as={A}
+                href={ROUTES.barcode}
+                variant="outline"
+                size="sm"
+                class="h-9 shrink-0 gap-1.5 text-xs"
+              >
+                <IconArrowLeft class="size-4" />
+                <span class="hidden sm:inline">{t('transactionPrint.backToBarcode')}</span>
+                <span class="sm:hidden">{t('common.back')}</span>
+              </Button>
+            </Show>
+            </div>
 
           <SourceConnectionNotice store={store} />
         </div>

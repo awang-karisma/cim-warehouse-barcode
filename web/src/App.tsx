@@ -45,7 +45,7 @@ export const App: Component<RouteSectionProps> = (props) => {
     if (path.startsWith(ROUTES.deliveryOrders)) return t('nav.deliveryOrders');
     if (path.startsWith(ROUTES.stockOpnameOrders)) return t('nav.stockOpnameOrders');
     if (path.startsWith(ROUTES.stockOpnameResults)) return t('nav.stockOpnameResults');
-    if (path === ROUTES.root || path.startsWith(ROUTES.barcode)) return t('nav.barcodePrinter');
+    if (path.startsWith(ROUTES.barcode)) return t('nav.barcodePrinter');
     if (path.startsWith(ROUTES.receiving)) return t('nav.receiving');
     if (path.startsWith(ROUTES.opname)) return t('nav.opname');
     if (path.startsWith(ROUTES.accurate)) return t('nav.accurateAccount');

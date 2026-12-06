@@ -14,10 +14,16 @@ import { IconPlus, IconRefresh, IconSend, IconSearch } from '@tabler/icons-solid
 const emptyDraft = (): ReceivingDraftInput => ({ vendor_id: 0, vendor_no: '', supplier_name: '', warehouse_id: 0, warehouse_name: '', type_auto_number: 0, surat_jalan_no: '', receive_date: new Date().toISOString().slice(0, 10), is_sample: false, notes: '', lines: [] });
 const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
-export const Receiving: Component = () => {
+export const Receiving: Component = () => (
+  <PermissionGuard permission="receiving:read" fallback={<Alert variant="destructive"><AlertTitle>Access denied</AlertTitle><AlertDescription>You need receiving:read to view warehouse receiving logs.</AlertDescription></Alert>}>
+    <ReceivingWorkspace />
+  </PermissionGuard>
+);
+
+const ReceivingWorkspace: Component = () => {
   const auth = useAuth();
   const [accounts, { refetch: refetchAccounts }] = createResource(api.listReceivingAccounts);
-  const [history, { refetch: refetchHistory }] = createResource(api.listReceivingLogs);
+  const [history, { refetch: refetchHistory }] = createResource(() => api.listReceivingLogs());
   const [selectedAccount, setSelectedAccount] = createSignal<ReceivingAccount>();
   const [record, setRecord] = createSignal<ReceivingLog>();
   const [draft, setDraft] = createSignal<ReceivingDraftInput>(emptyDraft());
@@ -26,17 +32,17 @@ export const Receiving: Component = () => {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const active = () => record();
-  const editable = () => !active() || ['draft', 'reviewed', 'submit_failed'].includes(active()!.status);
+  const canWrite = () => auth.hasPermission('receiving:write');
+  const editable = () => canWrite() && (!active() || ['draft', 'reviewed', 'submit_failed'].includes(active()!.status));
   const applyRecord = (next: ReceivingLog) => { setRecord(next); setDraft({ vendor_id: next.vendor_id, vendor_no: next.vendor_no, supplier_name: next.supplier_name, warehouse_id: next.warehouse_id, warehouse_name: next.warehouse_name, type_auto_number: next.type_auto_number, surat_jalan_no: next.surat_jalan_no, receive_date: next.receive_date, is_sample: next.is_sample, notes: next.notes, lines: next.lines }); void refetchHistory(); };
   const selectRecord = async (id: number) => { setError(''); try { applyRecord(await api.getReceivingLog(id)); } catch (e) { setError(message(e)); } };
   const save = async () => { const account = selectedAccount(); setError(''); if (!account) { setError('Select a connected Accurate account and database first.'); return; } setBusy(true); try { const current = active(); applyRecord(current ? await api.updateReceivingLog(current.id, current.revision, draft()) : await api.createReceivingLog(account.id, account.database_id, draft())); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
   const review = async () => { const current = active(); if (!current) return; setBusy(true); setError(''); try { applyRecord(await api.reviewReceivingLog(current.id, current.revision)); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
   const submit = async () => { const current = active(); if (!current || !confirm(`Submit ${current.lines.length} line(s) for ${current.surat_jalan_no} to ${current.account_name}?`)) return; setBusy(true); setError(''); try { applyRecord(await api.submitReceivingLog(current.id, current.revision)); } catch (e) { setError(message(e)); try { applyRecord(await api.getReceivingLog(current.id)); } catch {} } finally { setBusy(false); } };
   const reconcile = async () => { const current = active(); if (!current) return; setBusy(true); setError(''); try { applyRecord(await api.reconcileReceivingLog(current.id, current.revision)); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
-  const searchItems = async () => { const account = selectedAccount(); if (!account) return; setBusy(true); setError(''); try { setItems((await api.searchReceivingItems(account.id, account.database_id, itemQuery())).items); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
+  const searchItems = async () => { const account = selectedAccount(); if (!account || !editable()) return; setBusy(true); setError(''); try { setItems((await api.searchReceivingItems(account.id, account.database_id, itemQuery())).items); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
   const addItem = (item: ReceivingItem) => setDraft((current) => ({ ...current, lines: [...current.lines, { accurate_item_id: item.id, item_no: item.no, item_name: item.name, unit_name: item.unit_name, expected_qty: null, carton_count: 0, piece_count: 0, received_qty: 0, label_copies: 0, notes: '' }] }));
-  return <PermissionGuard permission="receiving:read" fallback={<Alert variant="destructive"><AlertTitle>Access denied</AlertTitle><AlertDescription>You need receiving:read to view warehouse receiving logs.</AlertDescription></Alert>}>
-    <main class="mx-auto max-w-[1500px] space-y-5 p-4 md:p-6">
+  return <main class="mx-auto max-w-[1500px] space-y-5 p-4 md:p-6">
       <div class="flex flex-wrap items-end justify-between gap-3"><div><h1 class="text-2xl font-semibold tracking-tight">Warehouse Receiving</h1><p class="text-sm text-muted-foreground">Confirm a physical delivery before one protected Accurate Penerimaan Barang submission.</p></div><PermissionGuard permission="receiving:write"><Button onClick={() => { setRecord(); setDraft(emptyDraft()); setError(''); }}><IconPlus class="mr-2 size-4" />New Receiving Log</Button></PermissionGuard></div>
       <Show when={error()}><Alert variant="destructive"><AlertTitle>Receiving action failed</AlertTitle><AlertDescription>{error()}</AlertDescription></Alert></Show>
       <div class="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]"><Card class="h-fit"><CardHeader><CardTitle class="text-base">History</CardTitle><CardDescription>Newest local logs first.</CardDescription></CardHeader><CardContent class="space-y-2"><Show when={!history.loading} fallback={<p class="text-sm text-muted-foreground">Loading logs…</p>}><Show when={history()?.items.length} fallback={<p class="text-sm text-muted-foreground">No local receiving logs yet.</p>}><For each={history()?.items}>{(log) => <button class="w-full rounded-md border p-3 text-left text-sm transition-colors hover:bg-muted" classList={{ 'border-primary bg-muted': active()?.id === log.id }} onClick={() => void selectRecord(log.id)}><div class="flex justify-between gap-2"><strong class="truncate">{log.surat_jalan_no || 'Draft'}</strong><Badge variant="outline">{log.status}</Badge></div><p class="truncate text-muted-foreground">{log.supplier_name || 'Supplier pending'}</p><p class="mt-1 text-xs text-muted-foreground">{log.receive_date} · {log.database_alias}{log.accurate_receipt_number ? ` · ${log.accurate_receipt_number}` : ''}</p></button>}</For></Show></Show></CardContent></Card>
@@ -49,5 +55,4 @@ export const Receiving: Component = () => {
         <div class="flex flex-wrap gap-2"><Show when={editable() && auth.hasPermission('receiving:write')}><Button disabled={busy()} onClick={() => void save()}>{busy() ? 'Saving…' : 'Save Draft'}</Button></Show><Show when={active()?.status === 'draft' && auth.hasPermission('receiving:review')}><Button variant="outline" disabled={busy()} onClick={() => void review()}>Self-Review</Button></Show><Show when={active()?.status === 'reviewed' && auth.hasPermission('receiving:submit')}><Button disabled={busy()} onClick={() => void submit()}><IconSend class="mr-2 size-4" />Submit to Accurate</Button></Show><Show when={(active()?.status === 'submit_unknown' || active()?.status === 'submitting') && auth.hasPermission('receiving:submit')}><Button variant="outline" disabled={busy()} onClick={() => void reconcile()}><IconRefresh class="mr-2 size-4" />Check Accurate</Button></Show><Show when={!selectedAccount() && !active()}><Button as={A} href={ROUTES.accurate} variant="link">Connect Accurate account</Button></Show></div>
       </CardContent></Card></div>
     </main>
-  </PermissionGuard>;
 };

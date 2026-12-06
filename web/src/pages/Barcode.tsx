@@ -1,4 +1,4 @@
-import { type Component } from 'solid-js';
+import { type Component, For, Show } from 'solid-js';
 import { A, useSearchParams } from '@solidjs/router';
 import { AccurateLoginModal } from '~/components/barcode/AccurateLoginModal';
 import { ItemSearchDrawer } from '~/components/barcode/ItemSearchDrawer';
@@ -17,8 +17,10 @@ import {
   DropdownMenuTrigger,
 } from '~/components/ui/dropdown-menu';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '~/components/ui/tabs';
-import { ROUTES } from '~/routes';
 import { useI18n } from '~/i18n';
+import { canOpenLabelPrintPage, useAuth } from '~/auth';
+import { LabelPrintRouteGuard } from '~/components/barcode/LabelPrintRouteGuard';
+import { LABEL_PRINT_LINKS } from '~/components/barcode/labelPrintLinks';
 import {
   designToDelete,
   handleConfirmDelete,
@@ -31,13 +33,7 @@ import {
   IconPrinter,
   IconScan,
   IconTemplate,
-  IconClipboardCheck,
-  IconClipboardList,
-  IconPackageImport,
-  IconShoppingCart,
-  IconTruckDelivery,
 } from '@tabler/icons-solidjs';
-import { DesignerTab } from './barcode/DesignerTab';
 import {
   isSearchOpen,
   isTransactionOpen,
@@ -48,12 +44,23 @@ import { PresetsTab } from './barcode/PresetsTab';
 import { PreviewTab } from './barcode/PreviewTab';
 import { QueueTab } from './barcode/QueueTab';
 
+import { DesignerTab } from './barcode/DesignerTab';
 const VALID_TABS = ['queue', 'designer', 'presets', 'preview'] as const;
 type TabKey = (typeof VALID_TABS)[number];
 
-export const Barcode: Component = () => {
+export const Barcode: Component = () => (
+  <LabelPrintRouteGuard page="manual">
+    <BarcodeWorkspace />
+  </LabelPrintRouteGuard>
+);
+
+const BarcodeWorkspace: Component = () => {
   const { t } = useI18n();
   const [search, setSearch] = useSearchParams<{ tab?: string }>();
+  const auth = useAuth();
+  const allowedTransactionLinks = () => LABEL_PRINT_LINKS.filter(
+    (link) => link.page !== 'manual' && canOpenLabelPrintPage(auth.hasPermission, link.page)
+  );
 
   const activeTab = (): TabKey => {
     const tab = search.tab;
@@ -91,43 +98,24 @@ export const Barcode: Component = () => {
             </TabsTrigger>
           </TabsList>
 
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              as={Button}
-              variant="outline"
-              size="sm"
-              class="no-print h-9 gap-1.5 self-start sm:self-auto text-xs"
-            >
-              <IconFileInvoice class="size-4 shrink-0" />
-              <span>{t('nav.orderItems')}</span>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuItem as={A} href={ROUTES.purchaseOrders} class="gap-2">
-                <IconFileInvoice class="size-4" />
-                <span>{t('nav.purchaseOrders')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem as={A} href={ROUTES.receiveItems} class="gap-2">
-                <IconPackageImport class="size-4" />
-                <span>{t('nav.receiveItems')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem as={A} href={ROUTES.salesOrders} class="gap-2">
-                <IconShoppingCart class="size-4" />
-                <span>{t('nav.salesOrders')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem as={A} href={ROUTES.deliveryOrders} class="gap-2">
-                <IconTruckDelivery class="size-4" />
-                <span>{t('nav.deliveryOrders')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem as={A} href={ROUTES.stockOpnameOrders} class="gap-2">
-                <IconClipboardList class="size-4" />
-                <span>{t('nav.stockOpnameOrders')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem as={A} href={ROUTES.stockOpnameResults} class="gap-2">
-                <IconClipboardCheck class="size-4" />
-                <span>{t('nav.stockOpnameResults')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Show when={allowedTransactionLinks().length > 0}>
+            <DropdownMenu>
+              <DropdownMenuTrigger as={Button} variant="outline" size="sm" class="no-print h-9 gap-1.5 self-start sm:self-auto text-xs">
+                <IconFileInvoice class="size-4 shrink-0" />
+                <span>{t('nav.orderItems')}</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <For each={allowedTransactionLinks()}>
+                  {(link) => (
+                    <DropdownMenuItem as={A} href={link.href} class="gap-2">
+                      <link.icon class="size-4" />
+                      <span>{t(link.labelKey)}</span>
+                    </DropdownMenuItem>
+                  )}
+                </For>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </Show>
         </div>
 
         <TabsContent value="queue">
@@ -149,9 +137,10 @@ export const Barcode: Component = () => {
 
       <AccurateLoginModal />
       <ItemSearchDrawer isOpen={isSearchOpen()} onClose={() => setIsSearchOpen(false)} />
-      <TransactionDrawer isOpen={isTransactionOpen()} onClose={() => setIsTransactionOpen(false)} />
 
-      {/* Delete Confirmation Alert Dialog */}
+      <Show when={isTransactionOpen() && allowedTransactionLinks().length > 0}>
+        <TransactionDrawer isOpen={isTransactionOpen()} onClose={() => setIsTransactionOpen(false)} />
+      </Show>
       <AlertDialog
         open={!!designToDelete()}
         onOpenChange={(open) => {

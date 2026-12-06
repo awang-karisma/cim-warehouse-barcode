@@ -82,6 +82,14 @@ function fmtQty(v: number | null | undefined): string {
 }
 
 export const Opname: Component = () => {
+  const { t } = useI18n();
+  return <PermissionGuard
+    permission="opname:read"
+    fallback={<Alert variant="destructive" class="m-6"><AlertTitle>{t('opname.accessDeniedTitle')}</AlertTitle><AlertDescription>{t('opname.accessDeniedDesc')}</AlertDescription></Alert>}
+  ><OpnameWorkspace /></PermissionGuard>;
+};
+
+const OpnameWorkspace: Component = () => {
   const auth = useAuth();
   const { t } = useI18n();
 
@@ -659,7 +667,7 @@ export const Opname: Component = () => {
           if (res.match_type === 'matched' && res.line) {
             applyLineUpdate(res.line);
             if (eventsOpen()) {
-              void api.listOpnameEvents(s.id).then(setScanEvents).catch(() => {});
+			void api.listOpnameScanEvents(s.id).then(setScanEvents).catch(() => {});
             }
             if (!item.optimisticLineId) {
               playScanTone('new', soundMuted());
@@ -927,15 +935,6 @@ export const Opname: Component = () => {
   });
 
   return (
-    <PermissionGuard
-      permission="opname:read"
-      fallback={
-        <Alert variant="destructive" class="m-6">
-          <AlertTitle>{t('opname.accessDeniedTitle')}</AlertTitle>
-          <AlertDescription>{t('opname.accessDeniedDesc')}</AlertDescription>
-        </Alert>
-      }
-    >
       <main class="mx-auto max-w-[1540px] space-y-4 p-4 md:p-6">
         {/* Header Bar */}
         <header class="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
@@ -1931,6 +1930,5 @@ export const Opname: Component = () => {
           </section>
         </div>
       </main>
-    </PermissionGuard>
   );
 };
