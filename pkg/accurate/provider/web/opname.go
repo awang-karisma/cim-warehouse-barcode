@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
-
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 )
 
@@ -520,4 +520,239 @@ func (p *Provider) ListItemWarehouseSerials(ctx context.Context, itemID, warehou
 		})
 	}
 	return out, nil
+}
+
+func normalizeAccurateDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == 10 && s[4] == '-' && s[7] == '-' {
+		return s[8:10] + "/" + s[5:7] + "/" + s[0:4]
+	}
+	return s
+}
+
+func parseOpnameSaveErrors(raw json.RawMessage) (messages []string, hasWarnings bool, isDuplicate bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false, false
+	}
+	var keyed map[string][]string
+	if err := json.Unmarshal(raw, &keyed); err == nil && len(keyed) > 0 {
+		keys := make([]string, 0, len(keyed))
+		for k := range keyed {
+			keys = append(keys, k)
+			if strings.HasPrefix(k, "w_") {
+				hasWarnings = true
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			for _, msg := range keyed[k] {
+				if msg == receiveDuplicateMessage {
+					isDuplicate = true
+				}
+				messages = append(messages, msg)
+			}
+		}
+		return messages, hasWarnings, isDuplicate
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
+		for _, msg := range list {
+			if msg == receiveDuplicateMessage {
+				isDuplicate = true
+			}
+			messages = append(messages, msg)
+		}
+		return messages, false, isDuplicate
+	}
+	return nil, false, false
+}
+
+func (p *Provider) ListStockOpnameResultNumbering(ctx context.Context) ([]accurate.OpnameResultAutoNumber, error) {
+	sess, ok := p.TenantSession()
+	if !ok {
+		return nil, accurate.ErrSessionExpired
+	}
+	respBytes, err := p.client.PostTenant(ctx, sess, "/accurate/inventory/init-stock-opname-result.do", url.Values{
+		"_dsi": {sess.DSI},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		S bool `json:"s"`
+		D struct {
+			AutoNumberList []struct {
+				ID              int64  `json:"id"`
+				Name            string `json:"name"`
+				TransactionType string `json:"transactionType"`
+				Suspended       bool   `json:"suspended"`
+			} `json:"autoNumberList"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(respBytes, &raw); err != nil {
+		return nil, fmt.Errorf("decode stock-opname-result numbering: %w", err)
+	}
+	if !raw.S {
+		return nil, fmt.Errorf("stock-opname-result init returned error")
+	}
+	seen := make(map[int64]struct{})
+	out := make([]accurate.OpnameResultAutoNumber, 0, len(raw.D.AutoNumberList))
+	for _, item := range raw.D.AutoNumberList {
+		if item.ID <= 0 || item.Suspended || (item.TransactionType != "" && item.TransactionType != "OPR") {
+			continue
+		}
+		if _, dup := seen[item.ID]; dup {
+			continue
+		}
+		seen[item.ID] = struct{}{}
+		out = append(out, accurate.OpnameResultAutoNumber{ID: item.ID, Name: item.Name})
+	}
+	return out, nil
+}
+
+func (p *Provider) SaveStockOpnameResult(ctx context.Context, input accurate.OpnameResultSaveInput) (accurate.OpnameResultSaveOutput, error) {
+	sess, ok := p.TenantSession()
+	if !ok {
+		return accurate.OpnameResultSaveOutput{}, accurate.ErrSessionExpired
+	}
+	if input.OpnameOrderID <= 0 {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultRejected, Messages: []string{"Perintah Stok Opname (orderId) is required"}}, nil
+	}
+	if len(input.Lines) == 0 {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultRejected, Messages: []string{"At least one counted item is required"}}, nil
+	}
+
+	form := url.Values{
+		"_dsi":                   {sess.DSI},
+		"param.id":               {""},
+		"param.uniqueDataNumber": {strconv.FormatInt(input.UniqueDataNumber, 10)},
+		"param.orderId":          {strconv.FormatInt(input.OpnameOrderID, 10)},
+		"param.transDate":        {normalizeAccurateDate(input.TransDate)},
+		"param.description":      {input.Description},
+		"param.ignoreWarning":    {strconv.FormatBool(input.IgnoreWarning)},
+	}
+	if input.TypeAutoNumber > 0 {
+		form.Set("param.typeAutoNumber", strconv.FormatInt(input.TypeAutoNumber, 10))
+	}
+	for i, line := range input.Lines {
+		prefix := fmt.Sprintf("param.detailItem[%d]", i)
+		ratio := line.UnitRatio
+		if ratio <= 0 {
+			ratio = 1
+		}
+		form.Set(prefix+".id", "")
+		form.Set(prefix+"._status", "insert")
+		form.Set(prefix+".seq", strconv.Itoa(i))
+		form.Set(prefix+".itemId", strconv.FormatInt(line.AccurateItemID, 10))
+		if line.ItemUnitID > 0 {
+			form.Set(prefix+".itemUnitId", strconv.FormatInt(line.ItemUnitID, 10))
+		}
+		form.Set(prefix+".unitRatio", strconv.FormatFloat(ratio, 'f', -1, 64))
+		form.Set(prefix+".quantity", strconv.FormatFloat(line.Quantity, 'f', -1, 64))
+
+		for j, ser := range line.Serials {
+			sPrefix := fmt.Sprintf("%s.detailSerialNumber[%d]", prefix, j)
+			qty := ser.Quantity
+			if qty <= 0 {
+				qty = 1
+			}
+			form.Set(sPrefix+".id", "")
+			form.Set(sPrefix+"._status", "insert")
+			form.Set(sPrefix+".serialNumberNo", ser.SerialNumber)
+			form.Set(sPrefix+".serialNumber.id", "")
+			form.Set(sPrefix+".serialNumber.number", ser.SerialNumber)
+			form.Set(sPrefix+".quantity", strconv.FormatFloat(qty, 'f', -1, 64))
+			if exp := normalizeAccurateDate(ser.ExpiredDate); exp != "" {
+				form.Set(sPrefix+".expiredDate", exp)
+				form.Set(sPrefix+".serialNumber.expiredDate", exp)
+			}
+		}
+	}
+
+	respBytes, err := p.client.PostTenant(ctx, sess, "/accurate/inventory/save-stock-opname-result.do", form)
+	if err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			return accurate.OpnameResultSaveOutput{}, err
+		}
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{err.Error()}}, nil
+	}
+
+	var envelope struct {
+		S bool            `json:"s"`
+		D json.RawMessage `json:"d"`
+		R struct {
+			ID     int64  `json:"id"`
+			Number string `json:"number"`
+		} `json:"r"`
+	}
+	if err := json.Unmarshal(respBytes, &envelope); err != nil {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{"Unable to parse Accurate response"}}, nil
+	}
+	if envelope.S {
+		if envelope.R.ID <= 0 || strings.TrimSpace(envelope.R.Number) == "" {
+			return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{"Accurate returned success without document identity"}}, nil
+		}
+		return accurate.OpnameResultSaveOutput{
+			State:  accurate.OpnameResultSaved,
+			ID:     envelope.R.ID,
+			Number: envelope.R.Number,
+		}, nil
+	}
+	msgs, hasWarnings, isDuplicate := parseOpnameSaveErrors(envelope.D)
+	if isDuplicate || len(msgs) == 0 {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: msgs}, nil
+	}
+	return accurate.OpnameResultSaveOutput{
+		State:       accurate.OpnameResultRejected,
+		HasWarnings: hasWarnings,
+		Messages:    msgs,
+	}, nil
+}
+
+func (p *Provider) FindStockOpnameResultByMarker(ctx context.Context, marker string) (*accurate.OpnameResultIdentity, error) {
+	sess, ok := p.TenantSession()
+	if !ok {
+		return nil, accurate.ErrSessionExpired
+	}
+	marker = strings.TrimSpace(marker)
+	if marker == "" {
+		return nil, fmt.Errorf("marker is required")
+	}
+	respBytes, err := p.client.PostTenant(ctx, sess, "/accurate/inventory/search-stock-opname-result.do", url.Values{
+		"_dsi":        {sess.DSI},
+		"keywords":    {marker},
+		"sp.page":     {"1"},
+		"sp.pageSize": {"20"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		S bool `json:"s"`
+		D []struct {
+			ID          int64   `json:"id"`
+			Number      string  `json:"number"`
+			Description *string `json:"description"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(respBytes, &raw); err != nil {
+		return nil, fmt.Errorf("decode search stock-opname-result: %w", err)
+	}
+	if !raw.S {
+		return nil, fmt.Errorf("search stock-opname-result returned error")
+	}
+	for _, row := range raw.D {
+		desc := ""
+		if row.Description != nil {
+			desc = *row.Description
+		}
+		if row.ID > 0 && row.Number != "" && strings.Contains(desc, marker) {
+			return &accurate.OpnameResultIdentity{
+				ID:          row.ID,
+				Number:      row.Number,
+				Description: desc,
+			}, nil
+		}
+	}
+	return nil, nil
 }

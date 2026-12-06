@@ -63,3 +63,42 @@ func ListItemWarehouseSerials(ctx context.Context, p accurate.Provider, itemID, 
 	}
 	return op.ListItemWarehouseSerials(ctx, itemID, warehouseID)
 }
+
+// AsOpnameSubmitProvider extracts the OpnameSubmitProvider capability from any accurate.Provider.
+func AsOpnameSubmitProvider(p accurate.Provider) (accurate.OpnameSubmitProvider, error) {
+	if p == nil {
+		return nil, fmt.Errorf("accurate provider is nil")
+	}
+	sp, ok := p.(accurate.OpnameSubmitProvider)
+	if !ok {
+		return nil, fmt.Errorf("provider %s does not support Stock Opname direct submission", p.ID())
+	}
+	return sp, nil
+}
+
+// ListStockOpnameResultNumbering lists OPR automatic numbering sequences.
+func ListStockOpnameResultNumbering(ctx context.Context, p accurate.Provider) ([]accurate.OpnameResultAutoNumber, error) {
+	sp, err := AsOpnameSubmitProvider(p)
+	if err != nil {
+		return nil, err
+	}
+	return sp.ListStockOpnameResultNumbering(ctx)
+}
+
+// SaveStockOpnameResult submits a Stock Opname Result to Accurate.
+func SaveStockOpnameResult(ctx context.Context, p accurate.Provider, input accurate.OpnameResultSaveInput) (accurate.OpnameResultSaveOutput, error) {
+	sp, err := AsOpnameSubmitProvider(p)
+	if err != nil {
+		return accurate.OpnameResultSaveOutput{}, err
+	}
+	return sp.SaveStockOpnameResult(ctx, input)
+}
+
+// FindStockOpnameResultByMarker searches Accurate Stock Opname Results for the reconciliation marker.
+func FindStockOpnameResultByMarker(ctx context.Context, p accurate.Provider, marker string) (*accurate.OpnameResultIdentity, error) {
+	sp, err := AsOpnameSubmitProvider(p)
+	if err != nil {
+		return nil, err
+	}
+	return sp.FindStockOpnameResultByMarker(ctx, marker)
+}

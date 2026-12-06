@@ -3,10 +3,10 @@ package official_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate/provider/official"
 )
@@ -91,5 +91,80 @@ func TestOfficialOpnameProviderMethods(t *testing.T) {
 	}
 	if det.WarehouseStock != 30 || len(det.Units) != 2 || det.SerialNumberType != "BATCH" || !det.ForceSN {
 		t.Fatalf("unexpected item detail: %+v", det)
+	}
+}
+
+func TestOfficialOpnameSubmitAndReconcile(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/accurate/api/auto-number/list.do", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"s": true,
+			"d": []map[string]any{
+				{"id": 91, "name": "Hasil Stok Opname", "transactionType": "OPR", "suspended": false},
+			},
+		})
+	})
+	var posted map[string]any
+	mux.HandleFunc("/accurate/api/stock-opname-result/save.do", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &posted)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"s": true,
+			"r": map[string]any{"id": 210, "number": "OPR.00010"},
+		})
+	})
+	mux.HandleFunc("/accurate/api/stock-opname-result/list.do", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"s": true,
+			"d": []map[string]any{
+				{"id": 210, "number": "OPR.00010", "description": "[WB-OPN-9-111]"},
+			},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	p := official.New("token-xyz", official.WithBaseURL(srv.URL), official.WithSignatureSecret("sig"))
+	p.SetSession(srv.URL, "sess-1", accurate.Database{ID: 1, Alias: "Demo", Host: srv.URL})
+	ctx := context.Background()
+
+	nums, err := p.ListStockOpnameResultNumbering(ctx)
+	if err != nil || len(nums) != 1 || nums[0].ID != 91 {
+		t.Fatalf("unexpected numbering: %+v err=%v", nums, err)
+	}
+
+	out, err := p.SaveStockOpnameResult(ctx, accurate.OpnameResultSaveInput{
+		OpnameOrderNumber: "OPO.00004",
+		TypeAutoNumber:    91,
+		TransDate:         "2026-12-05",
+		Description:       "[WB-OPN-9-111]",
+		Lines: []accurate.OpnameResultSaveLine{
+			{AccurateItemID: 200, ItemNo: "SIM-STD-MU", UnitName: "PCS", UnitRatio: 1, Quantity: 5},
+			{AccurateItemID: 200, ItemNo: "SIM-STD-MU", UnitName: "BOX", UnitRatio: 10, Quantity: 2},
+		},
+	})
+	if err != nil || out.State != accurate.OpnameResultSaved || out.Number != "OPR.00010" {
+		t.Fatalf("expected saved OPR.00010, got %+v err=%v", out, err)
+	}
+	items, _ := posted["detailItem"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["quantity"].(float64) != 25 {
+		t.Fatalf("expected aggregated base quantity 25 for SIM-STD-MU, got %+v", posted)
+	}
+
+	snOut, err := p.SaveStockOpnameResult(ctx, accurate.OpnameResultSaveInput{
+		OpnameOrderNumber: "OPO.00004",
+		TransDate:         "2026-12-05",
+		Lines: []accurate.OpnameResultSaveLine{
+			{AccurateItemID: 202, ItemNo: "SIM-SN-DEV", UnitRatio: 1, Quantity: 1, ManageSN: true, Serials: []accurate.OpnameResultSerial{{SerialNumber: "SN-1", Quantity: 1}}},
+		},
+	})
+	if err != nil || snOut.State != accurate.OpnameResultRejected {
+		t.Fatalf("expected Official API rejection when SN serials supplied, got %+v err=%v", snOut, err)
+	}
+
+	found, err := p.FindStockOpnameResultByMarker(ctx, "[WB-OPN-9-111]")
+	if err != nil || found == nil || found.ID != 210 {
+		t.Fatalf("expected reconciled OPR.00010, got %+v err=%v", found, err)
 	}
 }

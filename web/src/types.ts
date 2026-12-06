@@ -251,7 +251,7 @@ export interface PageDesignsResponse {
   designs: PageDesign[];
 }
 
-// Stock Opname Phase 1 types
+// Stock Opname types
 export interface OpnameAccount {
   id: number;
   name: string;
@@ -346,6 +346,26 @@ export interface OpnameExportBatch {
   created_at: string;
 }
 
+export type OpnameSubmitStatus = 'draft' | 'reviewed' | 'submitting' | 'submitted' | 'submit_unknown' | 'submit_failed';
+
+export interface OpnameAutoNumber {
+  id: number;
+  name: string;
+}
+
+export interface OpnameScanEvent {
+  id: number;
+  opname_session_id: number;
+  opname_line_id: number;
+  accurate_item_id: number;
+  item_no: string;
+  unit_name: string;
+  scanned_code: string;
+  delta_qty: number;
+  actor: string;
+  created_at: string;
+}
+
 export interface OpnameSession {
   id: number;
   account_id: number;
@@ -361,6 +381,15 @@ export interface OpnameSession {
   trans_date: string;
   notes: string;
   status: 'active' | 'completed';
+  type_auto_number: number;
+  submit_status: OpnameSubmitStatus;
+  accurate_result_id: number;
+  accurate_result_number: string;
+  submit_error: string;
+  reviewed_by: string;
+  submitted_by: string;
+  reviewed_at?: string;
+  submitted_at?: string;
   revision: number;
   locked_by: string;
   is_lock_owner: boolean;
@@ -370,8 +399,8 @@ export interface OpnameSession {
   updated_at: string;
   lines?: OpnameLine[];
   export_batches?: OpnameExportBatch[];
+  scan_events?: OpnameScanEvent[];
 }
-
 export interface OpnameScanResponse {
   match_type: 'matched' | 'ambiguous' | 'not_found';
   line?: OpnameLine;

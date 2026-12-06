@@ -119,6 +119,18 @@ func importSQLiteIfEligible(ctx context.Context, target *sql.DB, sqlitePath stri
 			return err
 		}
 	}
+	var opnameV2Seeded bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_markers WHERE name='opname_permissions_v2')`).Scan(&opnameV2Seeded); err != nil {
+		return err
+	}
+	if !opnameV2Seeded {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO role_permissions(role_id,permission) SELECT id,'opname:submit' FROM roles WHERE name='admin' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO migration_markers(name) VALUES('opname_permissions_v2')`); err != nil {
+			return err
+		}
+	}
 	for _, table := range tables {
 		if !containsColumn(columnsByTable[table], "id") {
 			continue

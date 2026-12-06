@@ -676,7 +676,31 @@ export const dict: RawDictionary = {
     "errors": {
       "connectAccount": "Pilih akun dan database Accurate yang terhubung terlebih dahulu.",
       "selectOrder": "Pilih Perintah Stok Opname terlebih dahulu.",
-      "selectWarehouse": "Pilih gudang terlebih dahulu."
+      "selectWarehouse": "Pilih gudang terlebih dahulu.",
+      "selectNumbering": "Pilih penomoran OPR terlebih dahulu sebelum review."
+    },
+    "submitFlow": {
+      "statusDraft": "Draf",
+      "statusReviewed": "Direview",
+      "statusSubmitting": "Mengirim...",
+      "statusSubmitted": "Terkirim",
+      "statusUnknown": "Status Belum Pasti",
+      "statusFailed": "Gagal Kirim",
+      "linkOrderBtn": "Tautkan Perintah Stok Opname",
+      "linkOrderPrompt": "Kirim langsung ke Accurate memerlukan Perintah Stok Opname pada gudang ini.",
+      "linkOrderAction": "Tautkan Order",
+      "numberingLabel": "Penomoran OPR",
+      "selectNumberingPlaceholder": "Pilih penomoran OPR",
+      "reviewBtn": "Review & Setujui",
+      "reopenDraftBtn": "Buka ke Draf",
+      "submitBtn": "Kirim ke Accurate",
+      "confirmWarningBtn": "Konfirmasi Peringatan & Kirim",
+      "reconcileBtn": "Cek Accurate",
+      "warningBannerTitle": "Accurate Menampilkan Peringatan Konfirmasi",
+      "submittedBanner": "Tersimpan di Accurate sebagai {{number}}",
+      "eventsBtn": "Log Scan ({{count}})",
+      "eventsTitle": "Log Aktivitas Scan",
+      "eventsEmpty": "Belum ada aktivitas scan tercatat."
     }
   }
 };

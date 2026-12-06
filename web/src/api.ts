@@ -26,6 +26,8 @@ import type {
   OpnameWarehouseScope,
   OpnameOrderSummary,
   OpnameItemCandidate,
+  OpnameAutoNumber,
+  OpnameScanEvent,
   OpnameSession,
   OpnameLine,
   OpnameLineSerial,
@@ -414,3 +416,43 @@ export const previewOpnameExport = (id: number, mode: 'full' | 'incremental' = '
 
 export const getOpnameExportDownloadUrl = (id: number, mode: 'full' | 'incremental' = 'full') =>
   withQuery(`/api/v1/opname-sessions/${id}/export-excel`, { mode });
+
+export const listOpnameNumbering = (account_id: number, database_id: number) =>
+  apiFetch<{ items: OpnameAutoNumber[] }>(withQuery('/api/v1/opname/numbering', { account_id, database_id }));
+
+export const bindOpnameOrder = (id: number, opname_order_id: number) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/bind-order`, {
+    method: 'POST',
+    headers: opnameHeaders(id),
+    body: JSON.stringify({ opname_order_id }),
+  });
+
+export const listOpnameScanEvents = (id: number, limit = 100) =>
+  apiFetch<{ items: OpnameScanEvent[] }>(withQuery(`/api/v1/opname-sessions/${id}/events`, { limit }));
+export const reviewOpnameSession = (id: number, payload: { revision: number; type_auto_number: number; trans_date?: string; notes?: string }) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+export const reopenOpnameSession = (id: number, revision: number) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/reopen`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision }),
+  });
+
+export const submitOpnameSession = (id: number, payload: { revision: number; type_auto_number?: number; ignore_warning?: boolean }) =>
+  apiFetch<{ session: OpnameSession; has_warnings?: boolean; messages?: string[] }>(`/api/v1/opname-sessions/${id}/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+export const reconcileOpnameSession = (id: number, revision: number) =>
+  apiFetch<OpnameSession>(`/api/v1/opname-sessions/${id}/reconcile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision }),
+  });

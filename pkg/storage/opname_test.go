@@ -3,8 +3,9 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
-
+	"time"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/model"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/storage"
@@ -110,5 +111,111 @@ func TestOpnameStorageLifecycleLockSerialsAndScopes(t *testing.T) {
 	loaded, err := s.GetOpnameSession(ctx, sess.ID, tok2)
 	if err != nil || len(loaded.Lines) != 1 || loaded.Lines[0].ExportedQty != 20 || len(loaded.ExportBatches) != 1 {
 		t.Fatalf("unexpected reloaded session: %+v err=%v", loaded, err)
+	}
+}
+
+func TestOpnameConcurrencyAndClaimStateMachine(t *testing.T) {
+	s := newTestStorage(t)
+	ctx := context.Background()
+
+	sess, tok, err := s.CreateOpnameSession(ctx, storage.CreateOpnameSessionInput{
+		AccountID:     1,
+		DatabaseID:    3180031,
+		AccountName:   "Test",
+		DatabaseAlias: "Demo CIM",
+		WarehouseID:   100,
+		WarehouseName: "Gudang Simulasi",
+		BlindMode:     true,
+		TransDate:     "2026-12-05",
+		CreatedBy:     "counter@example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateOpnameSession: %v", err)
+	}
+
+	// 1. Bind Perintah Stok Opname after blank session start
+	sess, err = s.BindOpnameOrder(ctx, sess.ID, tok, 53, "OPO.00004", "2026-12-05", []storage.OpnameLineSeed{
+		{
+			OrderDetailID:  1,
+			AccurateItemID: 200,
+			ItemNo:         "SIM-STD-MU",
+			ItemName:       "Multi Unit",
+			UnitID:         50,
+			UnitName:       "PCS",
+			UnitRatio:      1,
+			BookQty:        30,
+			StockFetched:   true,
+		},
+	})
+	if err != nil || sess.OpnameOrderID != 53 || sess.OpnameOrderNumber != "OPO.00004" {
+		t.Fatalf("BindOpnameOrder failed: err=%v sess=%+v", err, sess)
+	}
+
+	// 2. Fire 10 parallel ScanOpnameItem calls and verify zero lost updates + 10 audit events
+	var wg sync.WaitGroup
+	errs := make(chan error, 10)
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, scanErr := s.ScanOpnameItem(ctx, sess.ID, tok, storage.OpnameLineSeed{
+				AccurateItemID: 200,
+				ItemNo:         "SIM-STD-MU",
+				ItemName:       "Multi Unit",
+				UnitID:         50,
+				UnitName:       "PCS",
+				UnitRatio:      1,
+				Actor:          "counter@example.com",
+				ScannedCode:    "SIM-STD-MU",
+			}, 1)
+			if scanErr != nil {
+				errs <- scanErr
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for scanErr := range errs {
+		t.Fatalf("concurrent ScanOpnameItem failed: %v", scanErr)
+	}
+
+	loaded, err := s.GetOpnameSession(ctx, sess.ID, tok)
+	if err != nil || len(loaded.Lines) != 1 || loaded.Lines[0].CountedQty != 10 {
+		t.Fatalf("expected exact counted_qty=10 after 10 concurrent scans, got %+v err=%v", loaded.Lines, err)
+	}
+	events, err := s.ListOpnameScanEvents(ctx, sess.ID, 50)
+	if err != nil || len(events) != 10 {
+		t.Fatalf("expected 10 scan events, got %d err=%v", len(events), err)
+	}
+
+	// 3. Review -> Claim -> Warning revert -> Reclaim -> Submit Unknown -> Stale Recover -> Submitted
+	reviewed, err := s.ReviewOpnameSession(ctx, sess.ID, loaded.Revision, 91, "2026-12-05", "done", "sup@example.com")
+	if err != nil || reviewed.SubmitStatus != model.OpnameSubmitReviewed || reviewed.Status != model.OpnameStatusCompleted {
+		t.Fatalf("ReviewOpnameSession failed: err=%v sess=%+v", err, reviewed)
+	}
+	claimed1, err := s.ClaimOpnameSubmission(ctx, sess.ID, reviewed.Revision, 91, "sup@example.com", time.Now())
+	if err != nil || claimed1.SubmitStatus != model.OpnameSubmitSubmitting || claimed1.UniqueDataNumber <= 0 {
+		t.Fatalf("ClaimOpnameSubmission failed: err=%v sess=%+v", err, claimed1)
+	}
+	if _, err := s.ClaimOpnameSubmission(ctx, sess.ID, reviewed.Revision, 91, "sup@example.com", time.Now()); !errors.Is(err, storage.ErrOpnameConflict) {
+		t.Fatalf("expected ErrOpnameConflict on duplicate claim, got %v", err)
+	}
+	warned, err := s.FinishOpnameSubmission(ctx, sess.ID, claimed1.Revision, model.OpnameSubmitSubmitting, model.OpnameSubmitReviewed, 0, "", "w_warning")
+	if err != nil || warned.SubmitStatus != model.OpnameSubmitReviewed {
+		t.Fatalf("expected revert to reviewed on warning, got %+v err=%v", warned, err)
+	}
+
+	staleStart := time.Now().Add(-180 * time.Second)
+	claimed2, err := s.ClaimOpnameSubmission(ctx, sess.ID, warned.Revision, 91, "sup@example.com", staleStart)
+	if err != nil || claimed2.UniqueDataNumber <= claimed1.UniqueDataNumber {
+		t.Fatalf("expected monotonic unique_data_number on second claim, got %d <= %d err=%v", claimed2.UniqueDataNumber, claimed1.UniqueDataNumber, err)
+	}
+	unknown, err := s.RecoverStaleOpnameClaim(ctx, sess.ID, claimed2.Revision, time.Now())
+	if err != nil || unknown.SubmitStatus != model.OpnameSubmitUnknown {
+		t.Fatalf("RecoverStaleOpnameClaim failed: err=%v sess=%+v", err, unknown)
+	}
+	submitted, err := s.FinishOpnameSubmission(ctx, sess.ID, unknown.Revision, model.OpnameSubmitUnknown, model.OpnameSubmitSubmitted, 150, "OPR.00004", "")
+	if err != nil || submitted.SubmitStatus != model.OpnameSubmitSubmitted || submitted.AccurateResultNumber != "OPR.00004" {
+		t.Fatalf("FinishOpnameSubmission submitted failed: err=%v sess=%+v", err, submitted)
 	}
 }

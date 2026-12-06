@@ -24,7 +24,10 @@ import (
 )
 
 type opnameMockProvider struct {
-	stockCalls int
+	stockCalls  int
+	saveCalls   int
+	saveOutcome string // "", "warning", "unknown", "submitted"
+	lastMarker  string
 }
 
 func (p *opnameMockProvider) ID() string { return "web" }
@@ -58,7 +61,8 @@ func (p *opnameMockProvider) GetStockOpnameOrderDetail(context.Context, int64) (
 	return accurate.StockOpnameOrderDetail{
 		ID: 53, Number: "OPO.00004", WarehouseID: 100, WarehouseName: "Gudang Simulasi",
 		Lines: []accurate.StockOpnameOrderLine{
-			{OrderDetailID: 1, AccurateItemID: 200, ItemNo: "BR001", ItemName: "Item BR001", UnitID: 50, UnitName: "PCS", UnitRatio: 1, BookQty: 12},
+			{OrderDetailID: 1, AccurateItemID: 200, ItemNo: "SIM-STD-MU", ItemName: "Item 200", UnitID: 50, UnitName: "PCS", UnitRatio: 1, BookQty: 12},
+			{OrderDetailID: 2, AccurateItemID: 301, ItemNo: "BR001", ItemName: "Exact BR001", UnitID: 50, UnitName: "PCS", UnitRatio: 1, BookQty: 10},
 		},
 	}, nil
 }
@@ -88,6 +92,36 @@ func (p *opnameMockProvider) ListItemMasterMetadata(_ context.Context, q string,
 	return all, accurate.Pagination{Page: 1, PageCount: 1, PageSize: 25, RowCount: len(all)}, nil
 }
 func (p *opnameMockProvider) ListItemWarehouseSerials(context.Context, int64, int64) ([]accurate.ItemWarehouseSerial, error) {
+	return nil, nil
+}
+func (p *opnameMockProvider) ListStockOpnameResultNumbering(context.Context) ([]accurate.OpnameResultAutoNumber, error) {
+	return []accurate.OpnameResultAutoNumber{{ID: 91, Name: "Hasil Stok Opname"}}, nil
+}
+func (p *opnameMockProvider) SaveStockOpnameResult(_ context.Context, input accurate.OpnameResultSaveInput) (accurate.OpnameResultSaveOutput, error) {
+	p.saveCalls++
+	p.lastMarker = input.Description
+	switch p.saveOutcome {
+	case "warning":
+		if !input.IgnoreWarning {
+			return accurate.OpnameResultSaveOutput{
+				State:       accurate.OpnameResultRejected,
+				HasWarnings: true,
+				Messages:    []string{"Confirm negative stock variance"},
+			}, nil
+		}
+	case "unknown":
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{"timeout"}}, nil
+	}
+	return accurate.OpnameResultSaveOutput{
+		State:  accurate.OpnameResultSaved,
+		ID:     150,
+		Number: "OPR.00099",
+	}, nil
+}
+func (p *opnameMockProvider) FindStockOpnameResultByMarker(_ context.Context, marker string) (*accurate.OpnameResultIdentity, error) {
+	if marker != "" && strings.Contains(p.lastMarker, marker) {
+		return &accurate.OpnameResultIdentity{ID: 150, Number: "OPR.00099", Description: p.lastMarker}, nil
+	}
 	return nil, nil
 }
 
@@ -261,5 +295,174 @@ func TestOpnameAPIEndToEndExactMatchBlindModeLeaseAndExcel(t *testing.T) {
 	xlBytes, _ := io.ReadAll(res.Body)
 	if _, err := zip.NewReader(bytes.NewReader(xlBytes), int64(len(xlBytes))); err != nil {
 		t.Fatalf("exported excel is not a valid zip/xlsx: %v", err)
+	}
+}
+
+func TestOpnameDirectSubmitRBACAndReconcile(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "opname_p2_api.db")
+	store, err := storage.New(storage.Options{SQLitePath: dbPath, EncryptionKey: multiAccountTestKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	box, err := accounts.NewSecretBox(multiAccountTestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accID, err := store.CreateAccurateAccountSecure(ctx, storage.AccurateAccount{
+		Name: "MockAcc", Provider: "web", Enabled: true, Email: "mock@example.com", Password: "pw",
+	}, box.Seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAccurateSession(accID, "web", "mock@example.com", "dev-1", nil, &accurate.TenantSession{
+		Host: "https://mock.accurate.id", DSI: "dsi-1", Database: accurate.DatabaseInfo{ID: 3180031, Alias: "Demo CIM", Host: "https://mock.accurate.id"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetDefaultAccurateAccount(ctx, accID); err != nil {
+		t.Fatal(err)
+	}
+
+	mockProv := &opnameMockProvider{saveOutcome: "warning"}
+	pool := accounts.NewPool(store, func(string, string, string, string, string) (accurate.Provider, error) {
+		return mockProv, nil
+	})
+	cfg := &config.Config{
+		Port:                  "8080",
+		DBPath:                dbPath,
+		JWTSecret:             "test-secret-key-12345",
+		AccurateEncryptionKey: multiAccountTestKey,
+		GoogleClientID:        "client-id",
+		SuperadminEmails:      "super@example.com",
+		RBACCacheTTL:          5 * time.Minute,
+	}
+	srv := api.New(api.Config{Store: store, AppConfig: cfg, PermCache: rbac.NewMemoryCache(cfg.RBACCacheTTL), AccuratePool: pool})
+	app := srv.App()
+
+	mkUser := func(email, role string) string {
+		u, err := store.UpsertUser(ctx, email, email, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetUserRole(ctx, email, role); err != nil {
+			t.Fatal(err)
+		}
+		u.Role = role
+		perms, _ := store.GetPermissionsByRoleName(ctx, role)
+		tok, _ := auth.GenerateToken(cfg.JWTSecret, u, []string{cfg.SuperadminEmails}, perms)
+		return tok
+	}
+	userTok := mkUser("counter@example.com", "user")
+	adminTok := mkUser("supervisor@example.com", "admin")
+
+	req := func(method, path string, body any, jwt, lockTok string) *http.Response {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		httpReq, _ := http.NewRequest(method, path, rdr)
+		if body != nil {
+			httpReq.Header.Set("Content-Type", "application/json")
+		}
+		if jwt != "" {
+			httpReq.AddCookie(&http.Cookie{Name: "warehouse_session", Value: jwt})
+		}
+		if lockTok != "" {
+			httpReq.Header.Set("X-Opname-Lock-Token", lockTok)
+		}
+		resp, err := app.Test(httpReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. Counter starts Blank Warehouse Scan, scans BR001, then links OPO.00004
+	res := req("POST", "/api/v1/opname-sessions", map[string]any{
+		"account_id": accID, "database_id": 3180031, "warehouse_id": 100, "warehouse_name": "Gudang Simulasi", "trans_date": "2026-12-05",
+	}, userTok, "")
+	if res.StatusCode != 201 {
+		t.Fatalf("create blank session status %d", res.StatusCode)
+	}
+	var created struct {
+		Session   model.OpnameSession `json:"session"`
+		LockToken string              `json:"lock_token"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&created)
+	idStr := strconv.FormatInt(created.Session.ID, 10)
+
+	if r := req("POST", "/api/v1/opname-sessions/"+idStr+"/scan", map[string]any{"code": "BR001"}, userTok, created.LockToken); r.StatusCode != 200 {
+		t.Fatalf("scan status %d", r.StatusCode)
+	}
+	if r := req("POST", "/api/v1/opname-sessions/"+idStr+"/bind-order", map[string]any{"opname_order_id": 53}, userTok, created.LockToken); r.StatusCode != 200 {
+		t.Fatalf("bind-order status %d", r.StatusCode)
+	}
+
+	// 2. Check numbering & events endpoints
+	res = req("GET", "/api/v1/opname/numbering?account_id="+strconv.FormatInt(accID, 10)+"&database_id=3180031", nil, userTok, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("numbering status %d", res.StatusCode)
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("events status %d", res.StatusCode)
+	}
+
+	// 3. Reload session for latest revision, verify RBAC blocks counter from review/submit
+	res = req("GET", "/api/v1/opname-sessions/"+idStr, nil, adminTok, "")
+	var sess model.OpnameSession
+	_ = json.NewDecoder(res.Body).Decode(&sess)
+	if sess.OpnameOrderID != 53 || len(sess.ScanEvents) != 1 {
+		t.Fatalf("expected bound order 53 and 1 scan event, got %+v", sess)
+	}
+	if r := req("POST", "/api/v1/opname-sessions/"+idStr+"/review", map[string]any{"revision": sess.Revision, "type_auto_number": 91}, userTok, ""); r.StatusCode != 403 {
+		t.Fatalf("expected 403 for counter review, got %d", r.StatusCode)
+	}
+	if r := req("POST", "/api/v1/opname-sessions/"+idStr+"/submit", map[string]any{"revision": sess.Revision}, userTok, ""); r.StatusCode != 403 {
+		t.Fatalf("expected 403 for counter submit, got %d", r.StatusCode)
+	}
+
+	// 4. Supervisor reviews, hits w_* warning on submit, confirms ignore_warning -> submitted
+	res = req("POST", "/api/v1/opname-sessions/"+idStr+"/review", map[string]any{"revision": sess.Revision, "type_auto_number": 91}, adminTok, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("supervisor review status %d", res.StatusCode)
+	}
+	_ = json.NewDecoder(res.Body).Decode(&sess)
+	if sess.SubmitStatus != model.OpnameSubmitReviewed {
+		t.Fatalf("expected reviewed, got %s", sess.SubmitStatus)
+	}
+
+	res = req("POST", "/api/v1/opname-sessions/"+idStr+"/submit", map[string]any{"revision": sess.Revision}, adminTok, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("submit warning status %d", res.StatusCode)
+	}
+	var subResp struct {
+		Session     model.OpnameSession `json:"session"`
+		HasWarnings bool                `json:"has_warnings"`
+		Messages    []string            `json:"messages"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&subResp)
+	if !subResp.HasWarnings || subResp.Session.SubmitStatus != model.OpnameSubmitReviewed {
+		t.Fatalf("expected warning revert to reviewed, got %+v", subResp)
+	}
+
+	// Now simulate uncertain timeout -> submit_unknown -> reconcile resolves to OPR.00099!
+	mockProv.saveOutcome = "unknown"
+	res = req("POST", "/api/v1/opname-sessions/"+idStr+"/submit", map[string]any{"revision": subResp.Session.Revision, "ignore_warning": true}, adminTok, "")
+	_ = json.NewDecoder(res.Body).Decode(&subResp)
+	if subResp.Session.SubmitStatus != model.OpnameSubmitUnknown {
+		t.Fatalf("expected submit_unknown, got %+v", subResp.Session)
+	}
+
+	res = req("POST", "/api/v1/opname-sessions/"+idStr+"/reconcile", map[string]any{"revision": subResp.Session.Revision}, adminTok, "")
+	if res.StatusCode != 200 {
+		t.Fatalf("reconcile status %d", res.StatusCode)
+	}
+	_ = json.NewDecoder(res.Body).Decode(&sess)
+	if sess.SubmitStatus != model.OpnameSubmitSubmitted || sess.AccurateResultNumber != "OPR.00099" {
+		t.Fatalf("expected reconciled submitted OPR.00099, got %+v", sess)
 	}
 }

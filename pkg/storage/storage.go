@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate/accounts"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/model"
 	_ "github.com/lib/pq"
@@ -44,9 +44,10 @@ type Options struct {
 
 // Storage provides persistence for barcode layouts, user accounts, and Accurate session state.
 type Storage struct {
-	db        *sql.DB
-	dialect   string
-	secretBox *accounts.SecretBox
+	db           *sql.DB
+	dialect      string
+	secretBox    *accounts.SecretBox
+	opnameScanMu sync.Mutex
 }
 
 // New opens the selected database, runs forward-only migrations, and verifies encrypted records.

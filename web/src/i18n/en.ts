@@ -677,7 +677,31 @@ export const dict = {
     "errors": {
       "connectAccount": "Select a connected Accurate account and database first.",
       "selectOrder": "Select a Perintah Stok Opname first.",
-      "selectWarehouse": "Select a warehouse first."
+      "selectWarehouse": "Select a warehouse first.",
+      "selectNumbering": "Select an OPR numbering sequence before reviewing."
+    },
+    "submitFlow": {
+      "statusDraft": "Draft",
+      "statusReviewed": "Reviewed",
+      "statusSubmitting": "Submitting...",
+      "statusSubmitted": "Submitted",
+      "statusUnknown": "Outcome Unknown",
+      "statusFailed": "Submit Failed",
+      "linkOrderBtn": "Link Perintah Stok Opname",
+      "linkOrderPrompt": "Direct submit to Accurate requires linking a Perintah Stok Opname for this warehouse.",
+      "linkOrderAction": "Bind Order",
+      "numberingLabel": "OPR Numbering",
+      "selectNumberingPlaceholder": "Select OPR numbering",
+      "reviewBtn": "Review & Approve",
+      "reopenDraftBtn": "Reopen to Draft",
+      "submitBtn": "Submit to Accurate",
+      "confirmWarningBtn": "Confirm Warning & Submit",
+      "reconcileBtn": "Check Accurate",
+      "warningBannerTitle": "Accurate Returned Confirmation Warning",
+      "submittedBanner": "Saved in Accurate as {{number}}",
+      "eventsBtn": "Scan Log ({{count}})",
+      "eventsTitle": "Scan Activity Log",
+      "eventsEmpty": "No scan events recorded yet."
     }
   }
 };

@@ -10,6 +10,31 @@ const (
 	OpnameStatusCompleted OpnameSessionStatus = "completed"
 )
 
+// OpnameSubmitStatus represents the Accurate submission lifecycle for a Stock Opname session.
+type OpnameSubmitStatus string
+
+const (
+	OpnameSubmitDraft      OpnameSubmitStatus = "draft"
+	OpnameSubmitReviewed   OpnameSubmitStatus = "reviewed"
+	OpnameSubmitSubmitting OpnameSubmitStatus = "submitting"
+	OpnameSubmitSubmitted  OpnameSubmitStatus = "submitted"
+	OpnameSubmitUnknown    OpnameSubmitStatus = "submit_unknown"
+	OpnameSubmitFailed     OpnameSubmitStatus = "submit_failed"
+)
+
+// OpnameScanEvent is an immutable audit event emitted by each scan increment.
+type OpnameScanEvent struct {
+	ID              int64   `json:"id"`
+	OpnameSessionID int64   `json:"opname_session_id"`
+	OpnameLineID    int64   `json:"opname_line_id"`
+	AccurateItemID  int64   `json:"accurate_item_id"`
+	ItemNo          string  `json:"item_no"`
+	UnitName        string  `json:"unit_name"`
+	ScannedCode     string  `json:"scanned_code"`
+	DeltaQty        float64 `json:"delta_qty"`
+	Actor           string  `json:"actor"`
+	CreatedAt       string  `json:"created_at"`
+}
 // OpnameLineSerial represents one serial or batch/lot entry on an opname line.
 type OpnameLineSerial struct {
 	ID           int64   `json:"id"`
@@ -72,19 +97,30 @@ type OpnameSession struct {
 	CanViewBookStock  bool                `json:"can_view_book_stock"`
 	TransDate         string              `json:"trans_date"`
 	Notes             string              `json:"notes"`
-	Status            OpnameSessionStatus `json:"status"`
-	Revision          int64               `json:"revision"`
-	LockedBy          string              `json:"locked_by"`
-	LockToken         string              `json:"-"`
-	IsLockOwner       bool                `json:"is_lock_owner"`
-	LockedAt          string              `json:"locked_at,omitempty"`
-	CreatedBy         string              `json:"created_by"`
-	CreatedAt         string              `json:"created_at"`
-	UpdatedAt         string              `json:"updated_at"`
-	Lines             []OpnameLine        `json:"lines,omitempty"`
-	ExportBatches     []OpnameExportBatch `json:"export_batches,omitempty"`
+	Status               OpnameSessionStatus `json:"status"`
+	TypeAutoNumber       int64               `json:"type_auto_number"`
+	SubmitStatus         OpnameSubmitStatus  `json:"submit_status"`
+	UniqueDataNumber     int64               `json:"-"`
+	SubmitStartedUnixMS  int64               `json:"-"`
+	AccurateResultID     int64               `json:"accurate_result_id"`
+	AccurateResultNumber string              `json:"accurate_result_number"`
+	SubmitError          string              `json:"submit_error"`
+	ReviewedBy           string              `json:"reviewed_by"`
+	SubmittedBy          string              `json:"submitted_by"`
+	ReviewedAt           string              `json:"reviewed_at,omitempty"`
+	SubmittedAt          string              `json:"submitted_at,omitempty"`
+	Revision             int64               `json:"revision"`
+	LockedBy             string              `json:"locked_by"`
+	LockToken            string              `json:"-"`
+	IsLockOwner          bool                `json:"is_lock_owner"`
+	LockedAt             string              `json:"locked_at,omitempty"`
+	CreatedBy            string              `json:"created_by"`
+	CreatedAt            string              `json:"created_at"`
+	UpdatedAt            string              `json:"updated_at"`
+	Lines                []OpnameLine        `json:"lines,omitempty"`
+	ExportBatches        []OpnameExportBatch `json:"export_batches,omitempty"`
+	ScanEvents           []OpnameScanEvent   `json:"scan_events,omitempty"`
 }
-
 // OpnameWarehouseScope restricts an Accurate account+database to specific permitted warehouses.
 type OpnameWarehouseScope struct {
 	AccountID     int64  `json:"account_id"`

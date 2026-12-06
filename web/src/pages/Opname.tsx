@@ -5,10 +5,12 @@ import { useI18n } from '~/i18n';
 import type {
   OpnameAccount,
   OpnameAccurateSerial,
+  OpnameAutoNumber,
   OpnameItemCandidate,
   OpnameLine,
   OpnameLineSerial,
   OpnameOrderSummary,
+  OpnameScanEvent,
   OpnameSession,
   OpnameWarehouse,
   OpnameWarehouseScope,
@@ -24,17 +26,19 @@ import {
   IconDownload,
   IconEye,
   IconEyeOff,
+  IconHistory,
+  IconLink,
   IconLock,
   IconLockOpen,
   IconMinus,
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSend,
   IconVolume,
   IconVolumeOff,
   IconX,
 } from '@tabler/icons-solidjs';
-
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : 'Request failed');
 
 type FilterTab = 'all' | 'counted' | 'uncounted' | 'shortage' | 'overage' | 'matched';
@@ -84,8 +88,8 @@ export const Opname: Component = () => {
   const canWrite = () => auth.hasPermission('opname:write');
   const canReview = () => auth.hasPermission('opname:review');
   const canExport = () => auth.hasPermission('opname:export');
+  const canSubmit = () => auth.hasPermission('opname:submit');
   const canManageWarehouseScopes = () => auth.hasPermission('accurate_account:update');
-
   const [accounts, { refetch: refetchAccounts }] = createResource(api.listOpnameAccounts);
   const [sessions, { refetch: refetchSessions }] = createResource(() => api.listOpnameSessions(1));
 
@@ -140,6 +144,15 @@ export const Opname: Component = () => {
   // Export preview warning state
   const [exportWarnings, setExportWarnings] = createSignal<{ mode: 'full' | 'incremental'; rowCount: number; warnings: string[] } | null>(null);
 
+  // Direct Submit, Numbering, Order Binding & Scan Events
+  const [numberingOptions, setNumberingOptions] = createSignal<OpnameAutoNumber[]>([]);
+  const [selectedNumberingId, setSelectedNumberingId] = createSignal<number>(0);
+  const [submitWarningMsgs, setSubmitWarningMsgs] = createSignal<string[]>([]);
+  const [bindOrderOpen, setBindOrderOpen] = createSignal(false);
+  const [bindOrders, setBindOrders] = createSignal<OpnameOrderSummary[]>([]);
+  const [bindOrderId, setBindOrderId] = createSignal<number>(0);
+  const [eventsOpen, setEventsOpen] = createSignal(false);
+  const [scanEvents, setScanEvents] = createSignal<OpnameScanEvent[]>([]);
   onCleanup(() => {
     clearTimeout(debounceTimer);
   });
@@ -192,18 +205,36 @@ export const Opname: Component = () => {
   const openSession = async (id: number) => {
     setError('');
     setExportWarnings(null);
+    setSubmitWarningMsgs([]);
     setOpenSerialLineId(null);
+    setBindOrderOpen(false);
+    setEventsOpen(false);
     setBusy(true);
     try {
       const sess = await api.getOpnameSession(id);
       setActiveSession(sess);
+      setScanEvents(sess.scan_events ?? []);
+      setSelectedNumberingId(sess.type_auto_number || 0);
       setCreatingNew(false);
       setTablePage(1);
+      void loadNumberingForSession(sess);
       setTimeout(() => scanInputEl?.focus(), 50);
     } catch (e) {
       setError(errMsg(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const loadNumberingForSession = async (sess: OpnameSession) => {
+    try {
+      const res = await api.listOpnameNumbering(sess.account_id, sess.database_id);
+      setNumberingOptions(res.items);
+      if (!sess.type_auto_number && res.items.length > 0) {
+        setSelectedNumberingId(res.items[0].id);
+      }
+    } catch {
+      setNumberingOptions([]);
     }
   };
 
@@ -235,8 +266,12 @@ export const Opname: Component = () => {
         notes: newNotes(),
       });
       setActiveSession(sess);
+      setScanEvents(sess.scan_events ?? []);
+      setSelectedNumberingId(sess.type_auto_number || 0);
+      setSubmitWarningMsgs([]);
       setCreatingNew(false);
       setTablePage(1);
+      void loadNumberingForSession(sess);
       void refetchSessions();
       setTimeout(() => scanInputEl?.focus(), 50);
     } catch (e) {
@@ -298,9 +333,26 @@ export const Opname: Component = () => {
 
   const editable = () => {
     const s = activeSession();
-    return Boolean(s && s.status === 'active' && s.is_lock_owner && canWrite());
+    const sub = s?.submit_status ?? 'draft';
+    return Boolean(s && s.status === 'active' && (sub === 'draft' || sub === 'submit_failed') && s.is_lock_owner && canWrite());
   };
 
+  const submitBadge = (sess: OpnameSession) => {
+    switch (sess.submit_status) {
+      case 'reviewed':
+        return { label: t('opname.submitFlow.statusReviewed'), variant: 'secondary' as const };
+      case 'submitting':
+        return { label: t('opname.submitFlow.statusSubmitting'), variant: 'outline' as const };
+      case 'submitted':
+        return { label: `${t('opname.submitFlow.statusSubmitted')}${sess.accurate_result_number ? ` · ${sess.accurate_result_number}` : ''}`, variant: 'default' as const };
+      case 'submit_unknown':
+        return { label: t('opname.submitFlow.statusUnknown'), variant: 'error' as const };
+      case 'submit_failed':
+        return { label: t('opname.submitFlow.statusFailed'), variant: 'error' as const };
+      default:
+        return { label: t('opname.submitFlow.statusDraft'), variant: 'outline' as const };
+    }
+  };
   const applyLineUpdate = (updated: OpnameLine) => {
     setActiveSession((prev) => {
       if (!prev) return prev;
@@ -392,6 +444,135 @@ export const Opname: Component = () => {
     }
   };
 
+  const handleOpenBindOrder = async () => {
+    const s = activeSession();
+    if (!s) return;
+    setError('');
+    try {
+      const res = await api.listOpnameOrders(s.account_id, s.database_id);
+      setBindOrders(res.items);
+      setBindOrderId(res.items[0]?.id ?? 0);
+      setBindOrderOpen(true);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
+  const handleBindOrder = async () => {
+    const s = activeSession();
+    if (!s || bindOrderId() <= 0) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await api.bindOpnameOrder(s.id, bindOrderId());
+      setActiveSession(next);
+      setBindOrderOpen(false);
+      void refetchSessions();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReviewSession = async () => {
+    const s = activeSession();
+    if (!s || !canReview()) return;
+    const numId = selectedNumberingId() || s.type_auto_number;
+    if (!numId) {
+      setError(t('opname.errors.selectNumbering'));
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setSubmitWarningMsgs([]);
+    try {
+      const next = await api.reviewOpnameSession(s.id, {
+        revision: s.revision,
+        type_auto_number: numId,
+      });
+      setActiveSession(next);
+      void refetchSessions();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReopenToDraft = async () => {
+    const s = activeSession();
+    if (!s || !canReview()) return;
+    setBusy(true);
+    setError('');
+    setSubmitWarningMsgs([]);
+    try {
+      const next = await api.reopenOpnameSession(s.id, s.revision);
+      setActiveSession(next);
+      void refetchSessions();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitSession = async (ignoreWarning = false) => {
+    const s = activeSession();
+    if (!s || !canSubmit()) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.submitOpnameSession(s.id, {
+        revision: s.revision,
+        type_auto_number: selectedNumberingId() || s.type_auto_number,
+        ignore_warning: ignoreWarning,
+      });
+      setActiveSession(res.session);
+      if (res.has_warnings && res.messages?.length) {
+        setSubmitWarningMsgs(res.messages);
+      } else {
+        setSubmitWarningMsgs([]);
+      }
+      void refetchSessions();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReconcileSession = async () => {
+    const s = activeSession();
+    if (!s || !canSubmit()) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await api.reconcileOpnameSession(s.id, s.revision);
+      setActiveSession(next);
+      void refetchSessions();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleEvents = async () => {
+    const s = activeSession();
+    if (!s) return;
+    const next = !eventsOpen();
+    setEventsOpen(next);
+    if (next) {
+      try {
+        const res = await api.listOpnameScanEvents(s.id, 100);
+        setScanEvents(res.items);
+      } catch {
+        // keep existing events
+      }
+    }
+  };
+
   // Autocomplete search while typing (does NOT auto-add before Enter)
   const triggerAutocomplete = (query: string) => {
     clearTimeout(debounceTimer);
@@ -464,6 +645,9 @@ export const Opname: Component = () => {
       const res = await api.scanOpnameItem(s.id, { ...payload, delta_qty: 1 });
       if (res.match_type === 'matched' && res.line) {
         applyLineUpdate(res.line);
+        if (eventsOpen()) {
+          void api.listOpnameScanEvents(s.id, 100).then((ev) => setScanEvents(ev.items)).catch(() => undefined);
+        }
         setScanCode('');
         setCandidates([]);
         setPopupOpen(false);
@@ -780,11 +964,10 @@ export const Opname: Component = () => {
                           <span class="font-mono text-xs font-semibold">
                             {s.opname_order_number || `#${s.id}`}
                           </span>
-                          <Badge variant={s.status === 'completed' ? 'secondary' : 'outline'} class="text-[11px]">
-                            {s.status}
+                          <Badge variant={submitBadge(s).variant} class="text-[11px]">
+                            {submitBadge(s).label}
                           </Badge>
                         </div>
-                        <div class="mt-1 truncate text-sm font-medium">{s.warehouse_name}</div>
                         <div class="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                           <span class="truncate">{s.account_name} / {s.database_alias}</span>
                           <Show when={s.locked_by}>
@@ -1001,8 +1184,8 @@ export const Opname: Component = () => {
                               {sess().opname_order_number ? `${sess().opname_order_number} · ` : ''}
                               {sess().warehouse_name}
                             </h2>
-                            <Badge variant={sess().status === 'completed' ? 'secondary' : 'outline'}>
-                              {sess().status}
+                            <Badge variant={submitBadge(sess()).variant}>
+                              {submitBadge(sess()).label}
                             </Badge>
                             <Badge variant={sess().blind_mode ? 'outline' : 'secondary'} class="gap-1">
                               <Show when={sess().blind_mode} fallback={<IconEye class="size-3.5" />}>
@@ -1044,15 +1227,20 @@ export const Opname: Component = () => {
                             </Button>
                           </Show>
 
-                          <Show when={sess().is_lock_owner && canWrite()}>
+                          <Show when={sess().is_lock_owner && canWrite() && (sess().submit_status === 'draft' || sess().submit_status === 'submit_failed')}>
                             <Button size="sm" variant="outline" disabled={busy()} onClick={() => void handleToggleComplete()}>
                               <IconCheck class="mr-1.5 size-4" />
                               {sess().status === 'active' ? t('opname.markCompleted') : t('opname.reopenSession')}
                             </Button>
                           </Show>
 
+                          <Button size="sm" variant={eventsOpen() ? 'secondary' : 'outline'} onClick={() => void handleToggleEvents()}>
+                            <IconHistory class="mr-1.5 size-4" />
+                            {t('opname.submitFlow.eventsBtn', { count: scanEvents().length })}
+                          </Button>
+
                           <Show when={canExport()}>
-                            <Button size="sm" disabled={busy()} onClick={() => void triggerExport('full')}>
+                            <Button size="sm" variant="outline" disabled={busy()} onClick={() => void triggerExport('full')}>
                               <IconDownload class="mr-1.5 size-4" />
                               {t('opname.exportFull')}
                             </Button>
@@ -1063,6 +1251,143 @@ export const Opname: Component = () => {
                           </Show>
                         </div>
                       </div>
+
+                      {/* Direct Submit Control Strip */}
+                      <div class="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/30 px-3 py-2.5 text-sm">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Show when={sess().opname_order_id <= 0 && editable()}>
+                            <span class="text-xs text-muted-foreground">{t('opname.submitFlow.linkOrderPrompt')}</span>
+                            <Button size="sm" variant="outline" class="h-8 text-xs" disabled={busy()} onClick={() => void handleOpenBindOrder()}>
+                              <IconLink class="mr-1.5 size-3.5" />
+                              {t('opname.submitFlow.linkOrderBtn')}
+                            </Button>
+                          </Show>
+
+                          <Show when={(sess().submit_status === 'draft' || sess().submit_status === 'submit_failed' || sess().submit_status === 'reviewed') && canReview()}>
+                            <label class="flex items-center gap-1.5 text-xs font-medium">
+                              <span class="text-muted-foreground">{t('opname.submitFlow.numberingLabel')}</span>
+                              <select
+                                class="h-8 rounded border bg-background px-2 text-xs"
+                                disabled={sess().submit_status === 'reviewed'}
+                                value={selectedNumberingId()}
+                                onChange={(e) => setSelectedNumberingId(Number(e.currentTarget.value))}
+                              >
+                                <option value={0}>{t('opname.submitFlow.selectNumberingPlaceholder')}</option>
+                                <For each={numberingOptions()}>
+                                  {(opt) => <option value={opt.id}>{opt.name}</option>}
+                                </For>
+                              </select>
+                            </label>
+                          </Show>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Show when={(sess().submit_status === 'draft' || sess().submit_status === 'submit_failed') && canReview()}>
+                            <Button size="sm" variant="secondary" disabled={busy()} onClick={() => void handleReviewSession()}>
+                              <IconClipboardCheck class="mr-1.5 size-4" />
+                              {t('opname.submitFlow.reviewBtn')}
+                            </Button>
+                          </Show>
+                          <Show when={sess().submit_status === 'reviewed' && canReview()}>
+                            <Button size="sm" variant="outline" disabled={busy()} onClick={() => void handleReopenToDraft()}>
+                              {t('opname.submitFlow.reopenDraftBtn')}
+                            </Button>
+                          </Show>
+                          <Show when={sess().submit_status === 'reviewed' && canSubmit()}>
+                            <Button size="sm" disabled={busy()} onClick={() => void handleSubmitSession(false)}>
+                              <IconSend class="mr-1.5 size-4" />
+                              {t('opname.submitFlow.submitBtn')}
+                            </Button>
+                          </Show>
+                          <Show when={(sess().submit_status === 'submit_unknown' || sess().submit_status === 'submitting') && canSubmit()}>
+                            <Button size="sm" variant="outline" disabled={busy()} onClick={() => void handleReconcileSession()}>
+                              <IconRefresh class="mr-1.5 size-4" />
+                              {t('opname.submitFlow.reconcileBtn')}
+                            </Button>
+                          </Show>
+                        </div>
+                      </div>
+
+                      {/* Bind Perintah Stok Opname Picker */}
+                      <Show when={bindOrderOpen()}>
+                        <div class="flex flex-wrap items-center gap-2 rounded-md border bg-background p-3">
+                          <select
+                            class="h-8 flex-1 min-w-56 rounded border bg-background px-2 text-xs"
+                            value={bindOrderId()}
+                            onChange={(e) => setBindOrderId(Number(e.currentTarget.value))}
+                          >
+                            <option value={0}>{t('opname.selectOrderPlaceholder')}</option>
+                            <For each={bindOrders()}>
+                              {(o) => <option value={o.id}>{o.number} · {o.date} {o.statusName ? `(${o.statusName})` : ''}</option>}
+                            </For>
+                          </select>
+                          <Button size="sm" class="h-8" disabled={busy() || bindOrderId() <= 0} onClick={() => void handleBindOrder()}>
+                            {t('opname.submitFlow.linkOrderAction')}
+                          </Button>
+                          <Button size="sm" variant="outline" class="h-8" onClick={() => setBindOrderOpen(false)}>
+                            {t('common.cancel')}
+                          </Button>
+                        </div>
+                      </Show>
+
+                      {/* Accurate Submission Result / Warning / Error Banners */}
+                      <Show when={sess().submit_status === 'submitted' && sess().accurate_result_number}>
+                        <div class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+                          {t('opname.submitFlow.submittedBanner', { number: sess().accurate_result_number })}
+                        </div>
+                      </Show>
+                      <Show when={submitWarningMsgs().length > 0 && sess().submit_status === 'reviewed'}>
+                        <div class="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm space-y-2">
+                          <div class="font-medium text-amber-700 dark:text-amber-300">{t('opname.submitFlow.warningBannerTitle')}</div>
+                          <ul class="list-disc pl-5 text-xs space-y-0.5">
+                            <For each={submitWarningMsgs()}>{(m) => <li>{m}</li>}</For>
+                          </ul>
+                          <Show when={canSubmit()}>
+                            <Button size="sm" disabled={busy()} onClick={() => void handleSubmitSession(true)}>
+                              {t('opname.submitFlow.confirmWarningBtn')}
+                            </Button>
+                          </Show>
+                        </div>
+                      </Show>
+                      <Show when={sess().submit_error && submitWarningMsgs().length === 0}>
+                        <Alert variant="destructive">
+                          <IconAlertTriangle class="size-4" />
+                          <AlertTitle>{submitBadge(sess()).label}</AlertTitle>
+                          <AlertDescription>{sess().submit_error}</AlertDescription>
+                        </Alert>
+                      </Show>
+
+                      {/* Collapsible Scan Activity Log */}
+                      <Show when={eventsOpen()}>
+                        <div class="rounded-md border bg-background p-3 space-y-2">
+                          <div class="flex items-center justify-between">
+                            <span class="text-xs font-semibold">{t('opname.submitFlow.eventsTitle')}</span>
+                            <button type="button" onClick={() => setEventsOpen(false)}>
+                              <IconX class="size-4" />
+                            </button>
+                          </div>
+                          <Show
+                            when={scanEvents().length > 0}
+                            fallback={<p class="text-xs text-muted-foreground">{t('opname.submitFlow.eventsEmpty')}</p>}
+                          >
+                            <div class="max-h-44 overflow-auto divide-y text-xs">
+                              <For each={scanEvents()}>
+                                {(ev) => (
+                                  <div class="flex flex-wrap items-center justify-between gap-2 py-1.5 font-mono">
+                                    <span>
+                                      <span class="font-semibold">{ev.item_no}</span> ({ev.unit_name}) +{fmtQty(ev.delta_qty)}
+                                      <Show when={ev.scanned_code && ev.scanned_code !== ev.item_no}>
+                                        <span class="text-muted-foreground"> [{ev.scanned_code}]</span>
+                                      </Show>
+                                    </span>
+                                    <span class="text-muted-foreground">{ev.actor} · {ev.created_at}</span>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                      </Show>
 
                       {/* Pre-Export SN/Batch Warning Banner */}
                       <Show when={exportWarnings()}>

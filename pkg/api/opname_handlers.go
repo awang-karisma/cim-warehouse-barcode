@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
-
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate/adapter"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/auth"
@@ -634,8 +634,8 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 	if err != nil {
 		return nil, opnameStorageError(err)
 	}
-	if sess.Status == model.OpnameStatusCompleted {
-		return nil, huma.Error409Conflict("Opname session is completed")
+	if sess.Status == model.OpnameStatusCompleted || (sess.SubmitStatus != model.OpnameSubmitDraft && sess.SubmitStatus != model.OpnameSubmitFailed && sess.SubmitStatus != "") {
+		return nil, huma.Error409Conflict("Opname session is frozen/submitted; reopen it before scanning")
 	}
 	if !sess.IsLockOwner {
 		return nil, huma.Error409Conflict(fmt.Sprintf("Session is locked by %s. Take over to edit.", sess.LockedBy))
@@ -667,6 +667,8 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 				UnitName:       existing.UnitName,
 				UnitRatio:      existing.UnitRatio,
 				AvailableUnits: existing.AvailableUnits,
+				Actor:          receivingActor(ctx),
+				ScannedCode:    code,
 			}, delta)
 			if err != nil {
 				return nil, opnameStorageError(err)
@@ -709,6 +711,8 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 			SerialNumberType: det.SerialNumberType,
 			BookQty:          det.WarehouseStock,
 			StockFetched:     true,
+			Actor:            receivingActor(ctx),
+			ScannedCode:      code,
 		}, delta)
 		if err != nil {
 			return nil, opnameStorageError(err)
@@ -751,6 +755,8 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 			UnitName:       chosen.UnitName,
 			UnitRatio:      chosen.UnitRatio,
 			AvailableUnits: chosen.AvailableUnits,
+			Actor:          receivingActor(ctx),
+			ScannedCode:    code,
 		}, delta)
 		if err != nil {
 			return nil, opnameStorageError(err)
@@ -821,6 +827,8 @@ func (s *Server) handleScanOpnameItem(ctx context.Context, input *opnameScanInpu
 		SerialNumberType: det.SerialNumberType,
 		BookQty:          det.WarehouseStock,
 		StockFetched:     true,
+		Actor:            receivingActor(ctx),
+		ScannedCode:      code,
 	}, delta)
 	if err != nil {
 		return nil, opnameStorageError(err)
@@ -1071,11 +1079,496 @@ func (s *Server) handleOpnameExportExcel(c fiber.Ctx) error {
 	return c.Send(xlsxBytes)
 }
 
+// --- Numbering, Bind Order, Scan Events, Review, Submit & Reconcile ---
+
+type opnameNumberingOutput struct {
+	Body struct {
+		Items []accurate.OpnameResultAutoNumber `json:"items"`
+	}
+}
+
+func (s *Server) handleOpnameNumbering(ctx context.Context, input *opnameLookupInput) (*opnameNumberingOutput, error) {
+	resolved, _, provider, _, err := s.opnameBoundAccount(ctx, input.AccountID, input.DatabaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer resolved.releaseAccountOperation()
+
+	items, err := adapter.ListStockOpnameResultNumbering(ctx, provider)
+	if err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			return nil, huma.Error401Unauthorized(ErrAccurateSessionInvalidatedDetail)
+		}
+		return nil, huma.Error502BadGateway("Unable to load Stock Opname Result numbering from Accurate")
+	}
+	out := &opnameNumberingOutput{}
+	out.Body.Items = items
+	return out, nil
+}
+
+type opnameBindOrderInput struct {
+	ID        int64  `path:"id"`
+	LockToken string `header:"X-Opname-Lock-Token"`
+	Body      struct {
+		OpnameOrderID int64 `json:"opname_order_id"`
+	}
+}
+
+func (s *Server) handleBindOpnameOrder(ctx context.Context, input *opnameBindOrderInput) (*opnameSessionOutput, error) {
+	if input.Body.OpnameOrderID <= 0 {
+		return nil, huma.Error422UnprocessableEntity("opname_order_id must be positive")
+	}
+	sess, err := s.store.GetOpnameSession(ctx, input.ID, input.LockToken)
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	if !sess.IsLockOwner {
+		return nil, huma.Error409Conflict(fmt.Sprintf("Session is locked by %s. Take over to link an order.", sess.LockedBy))
+	}
+	resolved, _, provider, _, err := s.opnameBoundAccount(ctx, sess.AccountID, sess.DatabaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer resolved.releaseAccountOperation()
+
+	soo, err := adapter.GetStockOpnameOrderDetail(ctx, provider, input.Body.OpnameOrderID)
+	if err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			return nil, huma.Error401Unauthorized(ErrAccurateSessionInvalidatedDetail)
+		}
+		return nil, huma.Error502BadGateway("Unable to load Stock Opname Order from Accurate")
+	}
+	if soo.WarehouseID != sess.WarehouseID {
+		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("Perintah Stok Opname %s belongs to warehouse %s, not %s", soo.Number, soo.WarehouseName, sess.WarehouseName))
+	}
+
+	metaMap := bulkMetadataByItemID(ctx, provider)
+	seeds := make([]storage.OpnameLineSeed, 0, len(soo.Lines))
+	for _, line := range soo.Lines {
+		seed := storage.OpnameLineSeed{
+			OrderDetailID:    line.OrderDetailID,
+			AccurateItemID:   line.AccurateItemID,
+			ItemNo:           line.ItemNo,
+			ItemName:         line.ItemName,
+			UPCNo:            line.UPCNo,
+			UnitID:           line.UnitID,
+			UnitName:         line.UnitName,
+			UnitRatio:        line.UnitRatio,
+			AvailableUnits:   line.Units,
+			BookQty:          line.BookQty,
+			StockFetched:     true,
+			SerialNumberType: line.SerialNumberType,
+		}
+		if m, ok := metaMap[line.AccurateItemID]; ok {
+			seed.ManageSN = m.ManageSN
+			seed.ForceSN = m.ForceSN
+			seed.ManageExpired = m.ManageExpired
+			seed.SerialNumberType = m.SerialNumberType
+			if len(m.Units) > 0 {
+				seed.AvailableUnits = m.Units
+				if seed.UnitName == "" {
+					seed.UnitID = m.Units[0].UnitID
+					seed.UnitName = m.Units[0].UnitName
+					seed.UnitRatio = m.Units[0].Ratio
+				}
+			}
+		}
+		seeds = append(seeds, seed)
+	}
+
+	updated, err := s.store.BindOpnameOrder(ctx, sess.ID, input.LockToken, soo.ID, soo.Number, "", seeds)
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, updated)}, nil
+}
+
+type opnameEventsInput struct {
+	ID    int64 `path:"id"`
+	Limit int   `query:"limit" default:"100"`
+}
+
+type opnameEventsOutput struct {
+	Body struct {
+		Items []model.OpnameScanEvent `json:"items"`
+	}
+}
+
+func (s *Server) handleListOpnameScanEvents(ctx context.Context, input *opnameEventsInput) (*opnameEventsOutput, error) {
+	events, err := s.store.ListOpnameScanEvents(ctx, input.ID, input.Limit)
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	out := &opnameEventsOutput{}
+	out.Body.Items = events
+	return out, nil
+}
+
+type opnameReviewInput struct {
+	ID   int64 `path:"id"`
+	Body struct {
+		Revision       int64   `json:"revision"`
+		TypeAutoNumber int64   `json:"type_auto_number"`
+		TransDate      *string `json:"trans_date,omitempty"`
+		Notes          *string `json:"notes,omitempty"`
+	}
+}
+
+type opnameSubmitInput struct {
+	ID   int64 `path:"id"`
+	Body struct {
+		Revision       int64 `json:"revision"`
+		TypeAutoNumber int64 `json:"type_auto_number,omitempty"`
+		IgnoreWarning  bool  `json:"ignore_warning,omitempty"`
+	}
+}
+
+type opnameReconcileInput struct {
+	ID   int64 `path:"id"`
+	Body struct {
+		Revision int64 `json:"revision"`
+	}
+}
+
+type opnameSubmitOutput struct {
+	Body struct {
+		Session     model.OpnameSession `json:"session"`
+		HasWarnings bool                `json:"has_warnings,omitempty"`
+		Messages    []string            `json:"messages,omitempty"`
+	}
+}
+
+func validateOpnameForReview(sess model.OpnameSession, typeAutoNumber int64, transDate string) error {
+	if sess.OpnameOrderID <= 0 || strings.TrimSpace(sess.OpnameOrderNumber) == "" {
+		return huma.Error422UnprocessableEntity("Link a Perintah Stok Opname before reviewing for direct submit (or use Excel Export)")
+	}
+	if typeAutoNumber <= 0 {
+		return huma.Error422UnprocessableEntity("Select an OPR auto-numbering sequence before reviewing")
+	}
+	if strings.TrimSpace(transDate) == "" {
+		return huma.Error422UnprocessableEntity("trans_date is required")
+	}
+	if _, err := time.Parse("2006-01-02", transDate); err != nil {
+		return huma.Error422UnprocessableEntity("trans_date must be YYYY-MM-DD")
+	}
+	countedCount := 0
+	for _, line := range sess.Lines {
+		if line.CountedQty <= 0 {
+			continue
+		}
+		countedCount++
+		if line.ManageSN {
+			if len(line.Serials) > 0 {
+				totalSN := 0.0
+				for _, ser := range line.Serials {
+					totalSN += ser.Quantity
+				}
+				if math.Abs(totalSN-line.CountedQty) > 1e-6 {
+					return huma.Error422UnprocessableEntity(fmt.Sprintf("%s (%s): SN/Batch count (%g) must match counted quantity (%g)", line.ItemNo, line.UnitName, totalSN, line.CountedQty))
+				}
+			} else if line.ForceSN {
+				return huma.Error422UnprocessableEntity(fmt.Sprintf("%s (%s): SN/Batch numbers are required before direct submit", line.ItemNo, line.UnitName))
+			}
+		}
+	}
+	if countedCount == 0 {
+		return huma.Error422UnprocessableEntity("Count at least one item (> 0) before reviewing for direct submit")
+	}
+	return nil
+}
+
+func (s *Server) handleReviewOpnameSession(ctx context.Context, input *opnameReviewInput) (*opnameSessionOutput, error) {
+	sess, err := s.store.GetOpnameSession(ctx, input.ID, "")
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	if sess.Revision != input.Body.Revision || (sess.SubmitStatus != model.OpnameSubmitDraft && sess.SubmitStatus != model.OpnameSubmitFailed) {
+		return nil, huma.Error409Conflict("Opname session changed or cannot be reviewed")
+	}
+	typeAutoNumber := input.Body.TypeAutoNumber
+	if typeAutoNumber <= 0 {
+		typeAutoNumber = sess.TypeAutoNumber
+	}
+	transDate := sess.TransDate
+	if input.Body.TransDate != nil && strings.TrimSpace(*input.Body.TransDate) != "" {
+		transDate = strings.TrimSpace(*input.Body.TransDate)
+	}
+	notes := sess.Notes
+	if input.Body.Notes != nil {
+		notes = strings.TrimSpace(*input.Body.Notes)
+	}
+	if err := validateOpnameForReview(sess, typeAutoNumber, transDate); err != nil {
+		return nil, err
+	}
+	updated, err := s.store.ReviewOpnameSession(ctx, sess.ID, sess.Revision, typeAutoNumber, transDate, notes, receivingActor(ctx))
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, updated)}, nil
+}
+
+func (s *Server) handleReopenOpnameSession(ctx context.Context, input *opnameReconcileInput) (*opnameSessionOutput, error) {
+	sess, err := s.store.GetOpnameSession(ctx, input.ID, "")
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	if sess.Revision != input.Body.Revision {
+		return nil, huma.Error409Conflict("Opname session changed")
+	}
+	if sess.SubmitStatus == model.OpnameSubmitSubmitting || sess.SubmitStatus == model.OpnameSubmitSubmitted || sess.SubmitStatus == model.OpnameSubmitUnknown {
+		return nil, huma.Error409Conflict("Cannot reopen a session that is submitting, submitted, or pending reconciliation")
+	}
+	updated, err := s.store.CompleteOpnameSession(ctx, sess.ID, sess.LockToken, false)
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, updated)}, nil
+}
+
+func resolveLineUnitID(line model.OpnameLine) int64 {
+	if line.UnitID > 0 {
+		return line.UnitID
+	}
+	for _, u := range line.AvailableUnits {
+		if strings.EqualFold(strings.TrimSpace(u.UnitName), strings.TrimSpace(line.UnitName)) && u.UnitID > 0 {
+			return u.UnitID
+		}
+	}
+	return 0
+}
+
+func (s *Server) preflightOpnameSubmit(ctx context.Context, provider accurate.Provider, sess model.OpnameSession, typeAutoNumber int64) error {
+	numberings, err := adapter.ListStockOpnameResultNumbering(ctx, provider)
+	if err != nil {
+		return err
+	}
+	foundNum := false
+	for _, n := range numberings {
+		if n.ID == typeAutoNumber {
+			foundNum = true
+			break
+		}
+	}
+	if !foundNum {
+		return huma.Error422UnprocessableEntity("Accurate OPR numbering sequence not found or suspended; pick a valid sequence")
+	}
+
+	soo, err := adapter.GetStockOpnameOrderDetail(ctx, provider, sess.OpnameOrderID)
+	if err != nil {
+		return err
+	}
+	allowedItems := make(map[int64]struct{}, len(soo.Lines))
+	for _, l := range soo.Lines {
+		allowedItems[l.AccurateItemID] = struct{}{}
+	}
+	var missing []string
+	for _, l := range sess.Lines {
+		if l.CountedQty <= 0 {
+			continue
+		}
+		if _, ok := allowedItems[l.AccurateItemID]; !ok {
+			missing = append(missing, l.ItemNo)
+		}
+	}
+	if len(missing) > 0 {
+		return huma.Error422UnprocessableEntity(fmt.Sprintf("Accurate Perintah Stok Opname %s does not include item(s): %s", soo.Number, strings.Join(missing, ", ")))
+	}
+	return nil
+}
+
+func (s *Server) handleSubmitOpnameSession(ctx context.Context, input *opnameSubmitInput) (*opnameSubmitOutput, error) {
+	sess, err := s.store.GetOpnameSession(ctx, input.ID, "")
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	if sess.Revision != input.Body.Revision || sess.SubmitStatus != model.OpnameSubmitReviewed {
+		return nil, huma.Error409Conflict("Opname session changed or is not reviewed")
+	}
+	typeAutoNumber := input.Body.TypeAutoNumber
+	if typeAutoNumber <= 0 {
+		typeAutoNumber = sess.TypeAutoNumber
+	}
+	if err := validateOpnameForReview(sess, typeAutoNumber, sess.TransDate); err != nil {
+		return nil, err
+	}
+
+	preflightCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resolved, _, provider, _, err := s.opnameBoundAccount(preflightCtx, sess.AccountID, sess.DatabaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer resolved.releaseAccountOperation()
+
+	if err := s.preflightOpnameSubmit(preflightCtx, provider, sess, typeAutoNumber); err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			_, invalidateErr := resolved.accurateSession.InvalidateTenantSession(nil)
+			if invalidateErr != nil {
+				return nil, huma.Error500InternalServerError("Failed to clear Accurate session")
+			}
+			return nil, huma.Error401Unauthorized(ErrAccurateSessionInvalidatedDetail)
+		}
+		if _, ok := err.(huma.StatusError); ok {
+			return nil, err
+		}
+		return nil, huma.Error502BadGateway("Accurate Stock Opname preflight failed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, huma.Error409Conflict("Submission was canceled before it could be claimed")
+	}
+
+	claimed, err := s.store.ClaimOpnameSubmission(context.WithoutCancel(ctx), sess.ID, sess.Revision, typeAutoNumber, receivingActor(ctx), time.Now())
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+
+	marker := fmt.Sprintf("[WB-OPN-%d-%d]", claimed.ID, claimed.UniqueDataNumber)
+	description := marker
+	if claimed.Notes != "" {
+		description += " " + claimed.Notes
+	}
+
+	saveLines := make([]accurate.OpnameResultSaveLine, 0, len(claimed.Lines))
+	for _, line := range claimed.Lines {
+		if line.CountedQty <= 0 {
+			continue
+		}
+		serList := make([]accurate.OpnameResultSerial, 0, len(line.Serials))
+		for _, ser := range line.Serials {
+			serList = append(serList, accurate.OpnameResultSerial{
+				SerialNumber: ser.SerialNumber,
+				Quantity:     ser.Quantity,
+				ExpiredDate:  ser.ExpiredDate,
+			})
+		}
+		saveLines = append(saveLines, accurate.OpnameResultSaveLine{
+			AccurateItemID:   line.AccurateItemID,
+			ItemNo:           line.ItemNo,
+			ItemUnitID:       resolveLineUnitID(line),
+			UnitName:         line.UnitName,
+			UnitRatio:        line.UnitRatio,
+			Quantity:         line.CountedQty,
+			ManageSN:         line.ManageSN,
+			SerialNumberType: line.SerialNumberType,
+			Serials:          serList,
+		})
+	}
+
+	workCtx, workCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer workCancel()
+	result, saveErr := adapter.SaveStockOpnameResult(workCtx, provider, accurate.OpnameResultSaveInput{
+		UniqueDataNumber:  claimed.UniqueDataNumber,
+		TypeAutoNumber:    claimed.TypeAutoNumber,
+		OpnameOrderID:     claimed.OpnameOrderID,
+		OpnameOrderNumber: claimed.OpnameOrderNumber,
+		TransDate:         claimed.TransDate,
+		Description:       description,
+		IgnoreWarning:     input.Body.IgnoreWarning,
+		Lines:             saveLines,
+	})
+
+	finalizeCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer finishCancel()
+
+	if saveErr != nil || result.State == accurate.OpnameResultUnknown {
+		if errors.Is(saveErr, accurate.ErrSessionExpired) {
+			_, _ = resolved.accurateSession.InvalidateTenantSession(nil)
+		}
+		final, finalErr := s.store.FinishOpnameSubmission(finalizeCtx, claimed.ID, claimed.Revision, model.OpnameSubmitSubmitting, model.OpnameSubmitUnknown, 0, "", "Unable to confirm whether Accurate saved this Stock Opname Result. Use Check Accurate.")
+		if finalErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to persist uncertain submission outcome")
+		}
+		return &opnameSubmitOutput{Body: struct {
+			Session     model.OpnameSession `json:"session"`
+			HasWarnings bool                `json:"has_warnings,omitempty"`
+			Messages    []string            `json:"messages,omitempty"`
+		}{Session: s.maskOpnameSession(ctx, final), Messages: result.Messages}}, nil
+	}
+
+	if result.State == accurate.OpnameResultRejected {
+		target := model.OpnameSubmitFailed
+		if result.HasWarnings {
+			target = model.OpnameSubmitReviewed
+		}
+		final, finalErr := s.store.FinishOpnameSubmission(finalizeCtx, claimed.ID, claimed.Revision, model.OpnameSubmitSubmitting, target, 0, "", limitedReason(result.Messages))
+		if finalErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to persist Accurate rejection")
+		}
+		return &opnameSubmitOutput{Body: struct {
+			Session     model.OpnameSession `json:"session"`
+			HasWarnings bool                `json:"has_warnings,omitempty"`
+			Messages    []string            `json:"messages,omitempty"`
+		}{Session: s.maskOpnameSession(ctx, final), HasWarnings: result.HasWarnings, Messages: result.Messages}}, nil
+	}
+
+	final, finalErr := s.store.FinishOpnameSubmission(finalizeCtx, claimed.ID, claimed.Revision, model.OpnameSubmitSubmitting, model.OpnameSubmitSubmitted, result.ID, result.Number, "")
+	if finalErr != nil {
+		return nil, huma.Error500InternalServerError("Unable to persist Accurate Stock Opname Result")
+	}
+	return &opnameSubmitOutput{Body: struct {
+		Session     model.OpnameSession `json:"session"`
+		HasWarnings bool                `json:"has_warnings,omitempty"`
+		Messages    []string            `json:"messages,omitempty"`
+	}{Session: s.maskOpnameSession(ctx, final)}}, nil
+}
+
+func (s *Server) handleReconcileOpnameSession(ctx context.Context, input *opnameReconcileInput) (*opnameSessionOutput, error) {
+	sess, err := s.store.GetOpnameSession(ctx, input.ID, "")
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	if sess.Revision != input.Body.Revision {
+		return nil, huma.Error409Conflict("Opname session changed")
+	}
+	if sess.SubmitStatus == model.OpnameSubmitSubmitting {
+		if sess.SubmitStartedUnixMS > time.Now().Add(-120*time.Second).UnixMilli() {
+			return nil, huma.Error409Conflict("Accurate submission is still running")
+		}
+		sess, err = s.store.RecoverStaleOpnameClaim(ctx, sess.ID, sess.Revision, time.Now())
+		if err != nil {
+			return nil, opnameStorageError(err)
+		}
+	}
+	if sess.SubmitStatus != model.OpnameSubmitUnknown {
+		return nil, huma.Error409Conflict("Opname session does not need reconciliation")
+	}
+	if sess.UniqueDataNumber <= 0 {
+		return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, sess)}, nil
+	}
+
+	resolved, _, provider, _, err := s.opnameBoundAccount(ctx, sess.AccountID, sess.DatabaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer resolved.releaseAccountOperation()
+
+	workCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	marker := fmt.Sprintf("[WB-OPN-%d-%d]", sess.ID, sess.UniqueDataNumber)
+	found, err := adapter.FindStockOpnameResultByMarker(workCtx, provider, marker)
+	if err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			return nil, huma.Error401Unauthorized(ErrAccurateSessionInvalidatedDetail)
+		}
+		return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, sess)}, nil
+	}
+	if found == nil || found.ID <= 0 {
+		return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, sess)}, nil
+	}
+
+	updated, err := s.store.FinishOpnameSubmission(ctx, sess.ID, sess.Revision, model.OpnameSubmitUnknown, model.OpnameSubmitSubmitted, found.ID, found.Number, "")
+	if err != nil {
+		return nil, opnameStorageError(err)
+	}
+	return &opnameSessionOutput{Body: s.maskOpnameSession(ctx, updated)}, nil
+}
+
 func (s *Server) registerOpnameOperations() {
 	read := map[string]any{"permission": string(model.PermOpnameRead)}
 	write := map[string]any{"permission": string(model.PermOpnameWrite)}
 	review := map[string]any{"permission": string(model.PermOpnameReview)}
 	exportPerm := map[string]any{"permission": string(model.PermOpnameExport)}
+	submitPerm := map[string]any{"permission": string(model.PermOpnameSubmit)}
 	adminAccountUpdate := map[string]any{"permission": string(model.PermAccurateAccountUpdate)}
 
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "opname-accounts", Method: "GET", Path: "/api/v1/opname/accounts", Tags: []string{"opname"}, Metadata: read}, s.handleOpnameAccounts)
@@ -1084,6 +1577,7 @@ func (s *Server) registerOpnameOperations() {
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "opname-set-warehouse-scopes", Method: "PUT", Path: "/api/v1/opname/warehouse-scopes", Tags: []string{"opname"}, Metadata: adminAccountUpdate}, s.handleSetOpnameWarehouseScopes)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "opname-orders", Method: "GET", Path: "/api/v1/opname/orders", Tags: []string{"opname"}, Metadata: read}, s.handleOpnameOrders)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "opname-items", Method: "GET", Path: "/api/v1/opname/items", Tags: []string{"opname"}, Metadata: write}, s.handleOpnameItems)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "opname-numbering", Method: "GET", Path: "/api/v1/opname/numbering", Tags: []string{"opname"}, Metadata: read}, s.handleOpnameNumbering)
 
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "list-opname-sessions", Method: "GET", Path: "/api/v1/opname-sessions", Tags: []string{"opname"}, Metadata: read}, s.handleListOpnameSessions)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "create-opname-session", Method: "POST", Path: "/api/v1/opname-sessions", Tags: []string{"opname"}, DefaultStatus: 201, Metadata: write}, s.handleCreateOpnameSession)
@@ -1091,6 +1585,12 @@ func (s *Server) registerOpnameOperations() {
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "takeover-opname-lock", Method: "POST", Path: "/api/v1/opname-sessions/{id}/takeover", Tags: []string{"opname"}, Metadata: write}, s.handleTakeOverOpnameLock)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "set-opname-blind-mode", Method: "POST", Path: "/api/v1/opname-sessions/{id}/blind-mode", Tags: []string{"opname"}, Metadata: review}, s.handleSetOpnameBlindMode)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "complete-opname-session", Method: "POST", Path: "/api/v1/opname-sessions/{id}/complete", Tags: []string{"opname"}, Metadata: write}, s.handleCompleteOpnameSession)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "bind-opname-order", Method: "POST", Path: "/api/v1/opname-sessions/{id}/bind-order", Tags: []string{"opname"}, Metadata: write}, s.handleBindOpnameOrder)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "list-opname-scan-events", Method: "GET", Path: "/api/v1/opname-sessions/{id}/events", Tags: []string{"opname"}, Metadata: read}, s.handleListOpnameScanEvents)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "review-opname-session", Method: "POST", Path: "/api/v1/opname-sessions/{id}/review", Tags: []string{"opname"}, Metadata: review}, s.handleReviewOpnameSession)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "reopen-opname-session", Method: "POST", Path: "/api/v1/opname-sessions/{id}/reopen", Tags: []string{"opname"}, Metadata: review}, s.handleReopenOpnameSession)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "submit-opname-session", Method: "POST", Path: "/api/v1/opname-sessions/{id}/submit", Tags: []string{"opname"}, Metadata: submitPerm}, s.handleSubmitOpnameSession)
+	huma.Register(s.humaAPI, huma.Operation{OperationID: "reconcile-opname-session", Method: "POST", Path: "/api/v1/opname-sessions/{id}/reconcile", Tags: []string{"opname"}, Metadata: submitPerm}, s.handleReconcileOpnameSession)
 
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "scan-opname-item", Method: "POST", Path: "/api/v1/opname-sessions/{id}/scan", Tags: []string{"opname"}, Metadata: write}, s.handleScanOpnameItem)
 	huma.Register(s.humaAPI, huma.Operation{OperationID: "update-opname-line", Method: "PUT", Path: "/api/v1/opname-sessions/{id}/lines/{lineId}", Tags: []string{"opname"}, Metadata: write}, s.handleUpdateOpnameLine)

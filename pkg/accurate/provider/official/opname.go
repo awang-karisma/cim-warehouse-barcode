@@ -1,10 +1,12 @@
 package official
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -490,4 +492,240 @@ func (p *Provider) ListItemMasterMetadata(ctx context.Context, query string, pag
 
 func (p *Provider) ListItemWarehouseSerials(ctx context.Context, itemID, warehouseID int64) ([]accurate.ItemWarehouseSerial, error) {
 	return []accurate.ItemWarehouseSerial{}, nil
+}
+
+func (p *Provider) executeJSONPost(ctx context.Context, fullURL string, payload any, sessionID string) ([]byte, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, p.sanitizeError(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, p.sanitizeError(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("Content-Type", "application/json")
+	if sessionID != "" {
+		req.Header.Set("X-Session-ID", sessionID)
+	}
+	if p.signatureSecret != "" {
+		timestamp := p.now().UTC().Format(p.timestampFormat)
+		req.Header.Set("X-Api-Timestamp", timestamp)
+		req.Header.Set("X-Api-Signature", GenerateSignature(timestamp, p.signatureSecret))
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, p.sanitizeError(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, p.sanitizeError(err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: status %d unauthorized", accurate.ErrSessionExpired, resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, p.sanitizeError(fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body)))
+	}
+	return body, nil
+}
+
+func normalizeOfficialDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == 10 && s[4] == '-' && s[7] == '-' {
+		return s[8:10] + "/" + s[5:7] + "/" + s[0:4]
+	}
+	return s
+}
+
+func (p *Provider) ListStockOpnameResultNumbering(ctx context.Context) ([]accurate.OpnameResultAutoNumber, error) {
+	host, sessionID, err := p.sessionCredentials()
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{
+		"fields":                      {"id,name,transactionType,suspended"},
+		"filter.transactionType.op":   {"EQUAL"},
+		"filter.transactionType.val":  {"OPR"},
+		"sp.page":                     {"1"},
+		"sp.pageSize":                 {"50"},
+	}
+	body, err := p.executeRequest(ctx, http.MethodGet, host+"/accurate/api/auto-number/list.do", q, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		S        bool   `json:"s"`
+		ErrorMsg string `json:"errorMsg"`
+		D        []struct {
+			ID              int64  `json:"id"`
+			Name            string `json:"name"`
+			TransactionType string `json:"transactionType"`
+			Suspended       bool   `json:"suspended"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, p.sanitizeError(fmt.Errorf("failed to decode auto-number list: %w", err))
+	}
+	if !raw.S {
+		if raw.ErrorMsg != "" {
+			return nil, p.sanitizeError(errors.New(raw.ErrorMsg))
+		}
+		return nil, errors.New("auto-number list returned unsuccessful response")
+	}
+	out := make([]accurate.OpnameResultAutoNumber, 0, len(raw.D))
+	for _, item := range raw.D {
+		if item.ID <= 0 || item.Suspended {
+			continue
+		}
+		out = append(out, accurate.OpnameResultAutoNumber{ID: item.ID, Name: item.Name})
+	}
+	return out, nil
+}
+
+func (p *Provider) SaveStockOpnameResult(ctx context.Context, input accurate.OpnameResultSaveInput) (accurate.OpnameResultSaveOutput, error) {
+	host, sessionID, err := p.sessionCredentials()
+	if err != nil {
+		return accurate.OpnameResultSaveOutput{}, err
+	}
+	if strings.TrimSpace(input.OpnameOrderNumber) == "" {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultRejected, Messages: []string{"Perintah Stok Opname number is required"}}, nil
+	}
+	if len(input.Lines) == 0 {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultRejected, Messages: []string{"At least one counted item is required"}}, nil
+	}
+
+	// Official OpenAPI /api/stock-opname-result/save.do accepts base-unit {itemNo, quantity} without detailSerialNumber.
+	qtyByItemNo := make(map[string]float64)
+	orderItemNos := make([]string, 0, len(input.Lines))
+	for _, line := range input.Lines {
+		if line.ManageSN && len(line.Serials) > 0 {
+			return accurate.OpnameResultSaveOutput{
+				State:    accurate.OpnameResultRejected,
+				Messages: []string{fmt.Sprintf("Official Open API does not support submitting serial/batch numbers for %s; use Accurate Web account or Excel export", line.ItemNo)},
+			}, nil
+		}
+		ratio := line.UnitRatio
+		if ratio <= 0 {
+			ratio = 1
+		}
+		if _, seen := qtyByItemNo[line.ItemNo]; !seen {
+			orderItemNos = append(orderItemNos, line.ItemNo)
+		}
+		qtyByItemNo[line.ItemNo] += line.Quantity * ratio
+	}
+
+	type detailItem struct {
+		ItemNo   string  `json:"itemNo"`
+		Quantity float64 `json:"quantity"`
+	}
+	details := make([]detailItem, 0, len(orderItemNos))
+	for _, itemNo := range orderItemNos {
+		details = append(details, detailItem{ItemNo: itemNo, Quantity: qtyByItemNo[itemNo]})
+	}
+
+	payload := map[string]any{
+		"orderNumber": input.OpnameOrderNumber,
+		"transDate":   normalizeOfficialDate(input.TransDate),
+		"description": input.Description,
+		"detailItem":  details,
+	}
+	if input.TypeAutoNumber > 0 {
+		payload["typeAutoNumber"] = input.TypeAutoNumber
+	}
+
+	body, err := p.executeJSONPost(ctx, host+"/accurate/api/stock-opname-result/save.do", payload, sessionID)
+	if err != nil {
+		if errors.Is(err, accurate.ErrSessionExpired) {
+			return accurate.OpnameResultSaveOutput{}, err
+		}
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{err.Error()}}, nil
+	}
+
+	var resp struct {
+		S bool            `json:"s"`
+		D json.RawMessage `json:"d"`
+		R struct {
+			ID     int64  `json:"id"`
+			Number string `json:"number"`
+		} `json:"r"`
+		ErrorMsg string `json:"errorMsg"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{"Unable to parse Official API response"}}, nil
+	}
+	if resp.S {
+		if resp.R.ID <= 0 || strings.TrimSpace(resp.R.Number) == "" {
+			return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown, Messages: []string{"Accurate returned success without document identity"}}, nil
+		}
+		return accurate.OpnameResultSaveOutput{
+			State:  accurate.OpnameResultSaved,
+			ID:     resp.R.ID,
+			Number: resp.R.Number,
+		}, nil
+	}
+	var msgs []string
+	_ = json.Unmarshal(resp.D, &msgs)
+	if len(msgs) == 0 && resp.ErrorMsg != "" {
+		msgs = []string{resp.ErrorMsg}
+	}
+	if len(msgs) == 0 {
+		return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultUnknown}, nil
+	}
+	return accurate.OpnameResultSaveOutput{State: accurate.OpnameResultRejected, Messages: msgs}, nil
+}
+
+func (p *Provider) FindStockOpnameResultByMarker(ctx context.Context, marker string) (*accurate.OpnameResultIdentity, error) {
+	host, sessionID, err := p.sessionCredentials()
+	if err != nil {
+		return nil, err
+	}
+	marker = strings.TrimSpace(marker)
+	if marker == "" {
+		return nil, fmt.Errorf("marker is required")
+	}
+	q := url.Values{
+		"fields":              {"id,number,description"},
+		"filter.keywords.op":  {"CONTAIN"},
+		"filter.keywords.val": {marker},
+		"sp.page":             {"1"},
+		"sp.pageSize":         {"20"},
+	}
+	body, err := p.executeRequest(ctx, http.MethodGet, host+"/accurate/api/stock-opname-result/list.do", q, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		S        bool   `json:"s"`
+		ErrorMsg string `json:"errorMsg"`
+		D        []struct {
+			ID          int64   `json:"id"`
+			Number      string  `json:"number"`
+			Description *string `json:"description"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, p.sanitizeError(fmt.Errorf("failed to decode stock-opname-result list: %w", err))
+	}
+	if !raw.S {
+		if raw.ErrorMsg != "" {
+			return nil, p.sanitizeError(errors.New(raw.ErrorMsg))
+		}
+		return nil, errors.New("stock-opname-result list returned unsuccessful response")
+	}
+	for _, row := range raw.D {
+		desc := ""
+		if row.Description != nil {
+			desc = *row.Description
+		}
+		if row.ID > 0 && row.Number != "" && strings.Contains(desc, marker) {
+			return &accurate.OpnameResultIdentity{
+				ID:          row.ID,
+				Number:      row.Number,
+				Description: desc,
+			}, nil
+		}
+	}
+	return nil, nil
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/model"
@@ -62,6 +63,8 @@ type OpnameLineSeed struct {
 	SerialNumberType string
 	BookQty          float64
 	StockFetched     bool
+	Actor            string
+	ScannedCode      string
 }
 
 // OpnameLinePatch updates editable fields on one opname line.
@@ -79,17 +82,21 @@ type OpnameLineExportRecord struct {
 	ExportedQty float64
 }
 
-const opnameSessionColumns = `id,account_id,database_id,account_name,database_alias,opname_order_id,opname_order_number,warehouse_id,warehouse_name,blind_mode,trans_date,notes,status,revision,locked_by,lock_token,locked_at,created_by,created_at,updated_at`
+const opnameSessionColumns = `id,account_id,database_id,account_name,database_alias,opname_order_id,opname_order_number,warehouse_id,warehouse_name,blind_mode,trans_date,notes,status,type_auto_number,submit_status,unique_data_number,submit_started_unix_ms,accurate_result_id,accurate_result_number,submit_error,reviewed_by,submitted_by,reviewed_at,submitted_at,revision,locked_by,lock_token,locked_at,created_by,created_at,updated_at`
 
 func scanOpnameSession(row receivingRow) (model.OpnameSession, error) {
 	var sess model.OpnameSession
 	var blind int
-	var lockedAt, createdAt, updatedAt timestampString
+	var uniqueDataNumber, submitStartedUnixMS sql.NullInt64
+	var reviewedAt, submittedAt, lockedAt, createdAt, updatedAt timestampString
 	err := row.Scan(
 		&sess.ID, &sess.AccountID, &sess.DatabaseID, &sess.AccountName, &sess.DatabaseAlias,
 		&sess.OpnameOrderID, &sess.OpnameOrderNumber, &sess.WarehouseID, &sess.WarehouseName,
-		&blind, &sess.TransDate, &sess.Notes, &sess.Status, &sess.Revision,
-		&sess.LockedBy, &sess.LockToken, &lockedAt, &sess.CreatedBy, &createdAt, &updatedAt,
+		&blind, &sess.TransDate, &sess.Notes, &sess.Status,
+		&sess.TypeAutoNumber, &sess.SubmitStatus, &uniqueDataNumber, &submitStartedUnixMS,
+		&sess.AccurateResultID, &sess.AccurateResultNumber, &sess.SubmitError,
+		&sess.ReviewedBy, &sess.SubmittedBy, &reviewedAt, &submittedAt,
+		&sess.Revision, &sess.LockedBy, &sess.LockToken, &lockedAt, &sess.CreatedBy, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.OpnameSession{}, ErrNotFound
@@ -98,12 +105,22 @@ func scanOpnameSession(row receivingRow) (model.OpnameSession, error) {
 		return model.OpnameSession{}, err
 	}
 	sess.BlindMode = blind != 0
+	if uniqueDataNumber.Valid {
+		sess.UniqueDataNumber = uniqueDataNumber.Int64
+	}
+	if submitStartedUnixMS.Valid {
+		sess.SubmitStartedUnixMS = submitStartedUnixMS.Int64
+	}
+	if sess.SubmitStatus == "" {
+		sess.SubmitStatus = model.OpnameSubmitDraft
+	}
+	sess.ReviewedAt = reviewedAt.value
+	sess.SubmittedAt = submittedAt.value
 	sess.LockedAt = lockedAt.value
 	sess.CreatedAt = createdAt.value
 	sess.UpdatedAt = updatedAt.value
 	return sess, nil
 }
-
 func (s *Storage) loadOpnameLines(ctx context.Context, q receivingQueryer, sessionID int64) ([]model.OpnameLine, error) {
 	rows, err := q.QueryContext(ctx, s.rebind(`SELECT id,opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes FROM opname_lines WHERE opname_session_id=? ORDER BY line_order ASC, id ASC`), sessionID)
 	if err != nil {
@@ -219,7 +236,33 @@ func (s *Storage) getOpnameSession(ctx context.Context, q receivingQueryer, id i
 	if err != nil {
 		return model.OpnameSession{}, err
 	}
+	sess.ScanEvents, err = s.loadOpnameScanEvents(ctx, q, id, 100)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
 	return sess, nil
+}
+
+func (s *Storage) loadOpnameScanEvents(ctx context.Context, q receivingQueryer, sessionID int64, limit int) ([]model.OpnameScanEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := q.QueryContext(ctx, s.rebind(`SELECT id,opname_session_id,opname_line_id,accurate_item_id,item_no,unit_name,scanned_code,delta_qty,actor,created_at FROM opname_scan_events WHERE opname_session_id=? ORDER BY id DESC LIMIT ?`), sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	events := make([]model.OpnameScanEvent, 0)
+	for rows.Next() {
+		var ev model.OpnameScanEvent
+		var createdAt timestampString
+		if err := rows.Scan(&ev.ID, &ev.OpnameSessionID, &ev.OpnameLineID, &ev.AccurateItemID, &ev.ItemNo, &ev.UnitName, &ev.ScannedCode, &ev.DeltaQty, &ev.Actor, &createdAt); err != nil {
+			return nil, err
+		}
+		ev.CreatedAt = createdAt.value
+		events = append(events, ev)
+	}
+	return events, rows.Err()
 }
 
 func boolToInt(b bool) int {
@@ -346,7 +389,7 @@ func (s *Storage) assertOpnameLockTx(ctx context.Context, tx *sql.Tx, sessionID 
 	if err != nil {
 		return model.OpnameSession{}, err
 	}
-	if sess.Status == model.OpnameStatusCompleted {
+	if sess.Status == model.OpnameStatusCompleted || (sess.SubmitStatus != model.OpnameSubmitDraft && sess.SubmitStatus != model.OpnameSubmitFailed && sess.SubmitStatus != "") {
 		return model.OpnameSession{}, ErrOpnameCompleted
 	}
 	if lockToken == "" || sess.LockToken == "" || lockToken != sess.LockToken {
@@ -371,7 +414,7 @@ func (s *Storage) TakeOverOpnameLock(ctx context.Context, sessionID int64, actor
 	if err != nil {
 		return model.OpnameSession{}, "", err
 	}
-	if sess.Status == model.OpnameStatusCompleted {
+	if sess.Status == model.OpnameStatusCompleted || (sess.SubmitStatus != model.OpnameSubmitDraft && sess.SubmitStatus != model.OpnameSubmitFailed && sess.SubmitStatus != "") {
 		return model.OpnameSession{}, "", ErrOpnameCompleted
 	}
 	if sess.LockedBy != "" && !strings.EqualFold(sess.LockedBy, actor) && !allowOtherUser {
@@ -428,12 +471,19 @@ func (s *Storage) CompleteOpnameSession(ctx context.Context, sessionID int64, lo
 	if lockToken == "" || sess.LockToken == "" || lockToken != sess.LockToken {
 		return model.OpnameSession{}, fmt.Errorf("%w: locked by %s", ErrOpnameLocked, sess.LockedBy)
 	}
+	if sess.SubmitStatus == model.OpnameSubmitSubmitting || sess.SubmitStatus == model.OpnameSubmitSubmitted || sess.SubmitStatus == model.OpnameSubmitUnknown {
+		return model.OpnameSession{}, fmt.Errorf("%w: session is already submitted or pending reconciliation", ErrOpnameConflict)
+	}
 	nextStatus := string(model.OpnameStatusActive)
 	if completed {
 		nextStatus = string(model.OpnameStatusCompleted)
-	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET status=?, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`), nextStatus, sessionID); err != nil {
-		return model.OpnameSession{}, err
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET status=?, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`), nextStatus, sessionID); err != nil {
+			return model.OpnameSession{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET status=?, submit_status='draft', submit_error='', revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`), nextStatus, sessionID); err != nil {
+			return model.OpnameSession{}, err
+		}
 	}
 	updated, err := s.getOpnameSession(ctx, tx, sessionID, lockToken, true)
 	if err != nil {
@@ -451,12 +501,24 @@ func (s *Storage) ScanOpnameItem(ctx context.Context, sessionID int64, lockToken
 	if deltaQty <= 0 {
 		deltaQty = 1
 	}
+	if s.dialect == "sqlite" {
+		s.opnameScanMu.Lock()
+		defer s.opnameScanMu.Unlock()
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.OpnameLine{}, err
 	}
 	defer tx.Rollback()
-
+	if s.dialect == "postgres" {
+		var lockedID int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM opname_sessions WHERE id=$1 FOR UPDATE`, sessionID).Scan(&lockedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.OpnameLine{}, ErrNotFound
+			}
+			return model.OpnameLine{}, err
+		}
+	}
 	if _, err := s.assertOpnameLockTx(ctx, tx, sessionID, lockToken); err != nil {
 		return model.OpnameLine{}, err
 	}
@@ -490,6 +552,16 @@ func (s *Storage) ScanOpnameItem(ctx context.Context, sessionID int64, lockToken
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_lines SET counted_qty=counted_qty+? WHERE id=?`), deltaQty, existingID); err != nil {
 			return model.OpnameLine{}, err
 		}
+	}
+	actor := strings.TrimSpace(seed.Actor)
+	scannedCode := strings.TrimSpace(seed.ScannedCode)
+	if scannedCode == "" {
+		scannedCode = seed.ItemNo
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO opname_scan_events(opname_session_id,opname_line_id,accurate_item_id,item_no,unit_name,scanned_code,delta_qty,actor) VALUES(?,?,?,?,?,?,?,?)`),
+		sessionID, existingID, seed.AccurateItemID, seed.ItemNo, seed.UnitName, scannedCode, deltaQty, actor,
+	); err != nil {
+		return model.OpnameLine{}, err
 	}
 
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET updated_at=CURRENT_TIMESTAMP WHERE id=?`), sessionID); err != nil {
@@ -766,4 +838,218 @@ func (s *Storage) SetOpnameWarehouseScopes(ctx context.Context, accountID, datab
 		}
 	}
 	return tx.Commit()
+}
+
+// ListOpnameScanEvents returns the latest scan events for an opname session.
+func (s *Storage) ListOpnameScanEvents(ctx context.Context, sessionID int64, limit int) ([]model.OpnameScanEvent, error) {
+	if _, err := s.getOpnameSession(ctx, s.db, sessionID, "", false); err != nil {
+		return nil, err
+	}
+	return s.loadOpnameScanEvents(ctx, s.db, sessionID, limit)
+}
+
+// BindOpnameOrder attaches a Perintah Stok Opname to an active draft session and merges expected SOO lines.
+func (s *Storage) BindOpnameOrder(ctx context.Context, sessionID int64, lockToken string, orderID int64, orderNumber string, transDate string, lines []OpnameLineSeed) (model.OpnameSession, error) {
+	if orderID <= 0 || strings.TrimSpace(orderNumber) == "" {
+		return model.OpnameSession{}, fmt.Errorf("%w: opname_order_id and opname_order_number are required", ErrOpnameConflict)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	defer tx.Rollback()
+
+	if _, err := s.assertOpnameLockTx(ctx, tx, sessionID, lockToken); err != nil {
+		return model.OpnameSession{}, err
+	}
+
+	if strings.TrimSpace(transDate) != "" {
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET opname_order_id=?, opname_order_number=?, trans_date=CASE WHEN trans_date='' THEN ? ELSE trans_date END, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`), orderID, strings.TrimSpace(orderNumber), strings.TrimSpace(transDate), sessionID); err != nil {
+			return model.OpnameSession{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET opname_order_id=?, opname_order_number=?, revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?`), orderID, strings.TrimSpace(orderNumber), sessionID); err != nil {
+			return model.OpnameSession{}, err
+		}
+	}
+
+	var maxOrder int
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COALESCE(MAX(line_order), -1) FROM opname_lines WHERE opname_session_id=?`), sessionID).Scan(&maxOrder); err != nil {
+		return model.OpnameSession{}, err
+	}
+
+	for _, line := range lines {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_lines SET order_detail_id=?, book_qty=?, stock_fetched_at=CURRENT_TIMESTAMP WHERE opname_session_id=? AND accurate_item_id=?`),
+			line.OrderDetailID, line.BookQty, sessionID, line.AccurateItemID,
+		)
+		if err != nil {
+			return model.OpnameSession{}, err
+		}
+		aff, err := res.RowsAffected()
+		if err != nil {
+			return model.OpnameSession{}, err
+		}
+		if aff > 0 {
+			continue
+		}
+		maxOrder++
+		ratio := line.UnitRatio
+		if ratio <= 0 {
+			ratio = 1
+		}
+		unitsJSON := encodeUnitsJSON(line.AvailableUnits, line.UnitID, line.UnitName, ratio)
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO opname_lines(opname_session_id,line_order,order_detail_id,accurate_item_id,item_no,item_name,upc_no,unit_id,unit_name,unit_ratio,available_units_json,manage_sn,force_sn,manage_expired,serial_number_type,book_qty,counted_qty,exported_qty,stock_fetched_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,CURRENT_TIMESTAMP,'')`),
+			sessionID, maxOrder, line.OrderDetailID, line.AccurateItemID, line.ItemNo, line.ItemName, line.UPCNo,
+			line.UnitID, line.UnitName, ratio, unitsJSON,
+			boolToInt(line.ManageSN), boolToInt(line.ForceSN), boolToInt(line.ManageExpired), line.SerialNumberType,
+			line.BookQty,
+		); err != nil {
+			return model.OpnameSession{}, err
+		}
+	}
+
+	updated, err := s.getOpnameSession(ctx, tx, sessionID, lockToken, true)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OpnameSession{}, err
+	}
+	return updated, nil
+}
+
+// ReviewOpnameSession marks a draft/failed opname session reviewed and freezes edits for direct submit.
+func (s *Storage) ReviewOpnameSession(ctx context.Context, sessionID, revision, typeAutoNumber int64, transDate, notes, actor string) (model.OpnameSession, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET status='completed', submit_status='reviewed', type_auto_number=CASE WHEN ?>0 THEN ? ELSE type_auto_number END, trans_date=CASE WHEN ?<>'' THEN ? ELSE trans_date END, notes=?, reviewed_by=?, reviewed_at=CURRENT_TIMESTAMP, submit_error='', revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND submit_status IN ('draft','submit_failed')`),
+		typeAutoNumber, typeAutoNumber, strings.TrimSpace(transDate), strings.TrimSpace(transDate), notes, actor, sessionID, revision,
+	)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if changed != 1 {
+		return model.OpnameSession{}, fmt.Errorf("%w: session changed or cannot be reviewed", ErrOpnameConflict)
+	}
+	sess, err := s.getOpnameSession(ctx, tx, sessionID, "", true)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OpnameSession{}, err
+	}
+	return sess, nil
+}
+
+// ClaimOpnameSubmission durably allocates a monotonic unique_data_number before posting to Accurate.
+func (s *Storage) ClaimOpnameSubmission(ctx context.Context, sessionID, revision, typeAutoNumber int64, actor string, now time.Time) (model.OpnameSession, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	defer tx.Rollback()
+	if s.dialect == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(748392610137)`); err != nil {
+			return model.OpnameSession{}, err
+		}
+	}
+	millis := now.UnixMilli()
+	result, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET unique_data_number=CASE WHEN (SELECT COALESCE(MAX(unique_data_number),0)+1 FROM opname_sessions) > ? THEN (SELECT COALESCE(MAX(unique_data_number),0)+1 FROM opname_sessions) ELSE ? END, type_auto_number=CASE WHEN ?>0 THEN ? ELSE type_auto_number END, submit_status='submitting', revision=revision+1, submitted_by=?, submit_started_unix_ms=?, accurate_result_id=0, accurate_result_number='', submit_error='', submitted_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND submit_status='reviewed'`),
+		millis, millis, typeAutoNumber, typeAutoNumber, actor, millis, sessionID, revision,
+	)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if changed != 1 {
+		return model.OpnameSession{}, fmt.Errorf("%w: session changed or is not reviewed", ErrOpnameConflict)
+	}
+	sess, err := s.getOpnameSession(ctx, tx, sessionID, "", true)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OpnameSession{}, err
+	}
+	return sess, nil
+}
+
+// FinishOpnameSubmission persists the verified terminal outcome of an opname submission claim.
+func (s *Storage) FinishOpnameSubmission(ctx context.Context, sessionID, revision int64, from, to model.OpnameSubmitStatus, resultID int64, resultNumber, reason string) (model.OpnameSession, error) {
+	if from != model.OpnameSubmitSubmitting && from != model.OpnameSubmitUnknown {
+		return model.OpnameSession{}, fmt.Errorf("invalid opname submission source status %q", from)
+	}
+	if to != model.OpnameSubmitSubmitted && to != model.OpnameSubmitFailed && to != model.OpnameSubmitUnknown && to != model.OpnameSubmitReviewed {
+		return model.OpnameSession{}, fmt.Errorf("invalid opname submission target status %q", to)
+	}
+	if to == model.OpnameSubmitSubmitted && (resultID <= 0 || resultNumber == "") {
+		return model.OpnameSession{}, fmt.Errorf("submitted opname result identity is incomplete")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET submit_status=?, revision=revision+1, accurate_result_id=?, accurate_result_number=?, submit_error=?, submitted_at=CASE WHEN ?='submitted' THEN CURRENT_TIMESTAMP ELSE submitted_at END, updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND submit_status=?`),
+		string(to), resultID, resultNumber, reason, string(to), sessionID, revision, string(from),
+	)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if changed != 1 {
+		return model.OpnameSession{}, fmt.Errorf("%w: session changed during submit finalization", ErrOpnameConflict)
+	}
+	sess, err := s.getOpnameSession(ctx, tx, sessionID, "", true)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OpnameSession{}, err
+	}
+	return sess, nil
+}
+
+// RecoverStaleOpnameClaim marks an old in-flight POST outcome as submit_unknown without allowing another POST.
+func (s *Storage) RecoverStaleOpnameClaim(ctx context.Context, sessionID, revision int64, now time.Time) (model.OpnameSession, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, s.rebind(`UPDATE opname_sessions SET submit_status='submit_unknown', revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND submit_status='submitting' AND submit_started_unix_ms<=?`),
+		sessionID, revision, now.Add(-120*time.Second).UnixMilli(),
+	)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if changed != 1 {
+		return model.OpnameSession{}, fmt.Errorf("%w: opname submission is not stale", ErrOpnameConflict)
+	}
+	sess, err := s.getOpnameSession(ctx, tx, sessionID, "", true)
+	if err != nil {
+		return model.OpnameSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.OpnameSession{}, err
+	}
+	return sess, nil
 }

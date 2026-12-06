@@ -86,6 +86,76 @@ type OpnameProvider interface {
 	ListItemWarehouseSerials(ctx context.Context, itemID, warehouseID int64) ([]ItemWarehouseSerial, error)
 }
 
+// OpnameResultAutoNumber is an Accurate Hasil Stok Opname (OPR) auto-numbering sequence.
+type OpnameResultAutoNumber struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// OpnameResultSerial represents one serial or batch entry submitted on a Stock Opname Result line.
+type OpnameResultSerial struct {
+	SerialNumber string  `json:"serialNumber"`
+	Quantity     float64 `json:"quantity"`
+	ExpiredDate  string  `json:"expiredDate,omitempty"`
+}
+
+// OpnameResultSaveLine represents one counted item+unit line sent to Accurate Stock Opname Result.
+type OpnameResultSaveLine struct {
+	AccurateItemID   int64                `json:"accurateItemId"`
+	ItemNo           string               `json:"itemNo"`
+	ItemUnitID       int64                `json:"itemUnitId"`
+	UnitName         string               `json:"unitName"`
+	UnitRatio        float64              `json:"unitRatio"`
+	Quantity         float64              `json:"quantity"`
+	ManageSN         bool                 `json:"manageSN"`
+	SerialNumberType string               `json:"serialNumberType"`
+	Serials          []OpnameResultSerial `json:"serials,omitempty"`
+}
+
+// OpnameResultSaveInput contains the provider-agnostic Stock Opname Result submission payload.
+type OpnameResultSaveInput struct {
+	UniqueDataNumber  int64                  `json:"uniqueDataNumber"`
+	TypeAutoNumber    int64                  `json:"typeAutoNumber"`
+	OpnameOrderID     int64                  `json:"opnameOrderId"`
+	OpnameOrderNumber string                 `json:"opnameOrderNumber"`
+	TransDate         string                 `json:"transDate"` // DD/MM/YYYY
+	Description       string                 `json:"description"`
+	IgnoreWarning     bool                   `json:"ignoreWarning"`
+	Lines             []OpnameResultSaveLine `json:"lines"`
+}
+
+// OpnameResultSaveState classifies the outcome of saving a Stock Opname Result.
+type OpnameResultSaveState string
+
+const (
+	OpnameResultSaved    OpnameResultSaveState = "saved"
+	OpnameResultRejected OpnameResultSaveState = "rejected"
+	OpnameResultUnknown  OpnameResultSaveState = "unknown"
+)
+
+// OpnameResultSaveOutput holds the normalized result of SaveStockOpnameResult.
+type OpnameResultSaveOutput struct {
+	State       OpnameResultSaveState `json:"state"`
+	ID          int64                 `json:"id"`
+	Number      string                `json:"number"`
+	HasWarnings bool                  `json:"hasWarnings,omitempty"`
+	Messages    []string              `json:"messages,omitempty"`
+}
+
+// OpnameResultIdentity represents a reconciled Stock Opname Result found in Accurate.
+type OpnameResultIdentity struct {
+	ID          int64  `json:"id"`
+	Number      string `json:"number"`
+	Description string `json:"description"`
+}
+
+// OpnameSubmitProvider adds direct Stock Opname Result submission and reconciliation capabilities.
+type OpnameSubmitProvider interface {
+	ListStockOpnameResultNumbering(ctx context.Context) ([]OpnameResultAutoNumber, error)
+	SaveStockOpnameResult(ctx context.Context, input OpnameResultSaveInput) (OpnameResultSaveOutput, error)
+	FindStockOpnameResultByMarker(ctx context.Context, marker string) (*OpnameResultIdentity, error)
+}
+
 // NormalizeSerialNumberType normalizes Accurate's serial number type strings
 // ("UNIQUE", "UNIQUE_NUMBER", "BATCH", "BATCH_NUMBER") when ManageSN is enabled.
 func NormalizeSerialNumberType(manageSN bool, raw string) string {

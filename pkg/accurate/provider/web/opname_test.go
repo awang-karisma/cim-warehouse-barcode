@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate"
 	"github.com/awang-karisma/cim-warehouse-barcode/pkg/accurate/provider/web"
 )
@@ -158,5 +158,131 @@ func TestWebOpnameProviderMethods(t *testing.T) {
 	}
 	if len(sers) != 1 || sers[0].Number != "SN-SIM-003" {
 		t.Fatalf("unexpected serials: %+v", sers)
+	}
+}
+
+func TestWebOpnameSubmitAndReconcile(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/accurate/inventory/init-stock-opname-result.do", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"s": true,
+			"d": map[string]any{
+				"autoNumberList": []map[string]any{
+					{"id": 91, "name": "Hasil Stok Opname", "transactionType": "OPR", "suspended": false},
+					{"id": 92, "name": "Suspended", "transactionType": "OPR", "suspended": true},
+					{"id": 90, "name": "OPO", "transactionType": "OPO", "suspended": false},
+				},
+			},
+		})
+	})
+	var lastForm map[string]string
+	saveMode := "saved"
+	mux.HandleFunc("/accurate/inventory/save-stock-opname-result.do", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm: %v", err)
+		}
+		lastForm = make(map[string]string, len(r.PostForm))
+		for k, v := range r.PostForm {
+			if len(v) > 0 {
+				lastForm[k] = v[0]
+			}
+		}
+		switch saveMode {
+		case "saved":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"s": true,
+				"r": map[string]any{"id": 150, "number": "OPR.00004"},
+			})
+		case "warning":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"s": false,
+				"d": map[string]any{"w_stock": []string{"Confirm negative variance"}},
+			})
+		case "duplicate":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"s": false,
+				"d": map[string]any{"": []string{"Data ini tidak dapat disimpan karena sudah pernah tersimpan sebelumnya. Lakukan pemeriksaan pada data yang baru masuk"}},
+			})
+		case "error500":
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	mux.HandleFunc("/accurate/inventory/search-stock-opname-result.do", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"s": true,
+			"d": []map[string]any{
+				{"id": 150, "number": "OPR.00004", "description": "[WB-OPN-7-999] shift check"},
+			},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	p := web.New("test@example.com", "pw", nil)
+	p.SetTenantSession(&accurate.TenantSession{
+		Host:     srv.URL,
+		DSI:      "test-dsi",
+		Database: accurate.DatabaseInfo{ID: 1, Alias: "Demo CIM", Host: srv.URL},
+	})
+	ctx := context.Background()
+
+	nums, err := p.ListStockOpnameResultNumbering(ctx)
+	if err != nil || len(nums) != 1 || nums[0].ID != 91 {
+		t.Fatalf("unexpected numbering: %+v err=%v", nums, err)
+	}
+
+	input := accurate.OpnameResultSaveInput{
+		UniqueDataNumber: 999,
+		TypeAutoNumber:   91,
+		OpnameOrderID:    52,
+		TransDate:        "2026-12-05",
+		Description:      "[WB-OPN-7-999] shift check",
+		Lines: []accurate.OpnameResultSaveLine{
+			{
+				AccurateItemID:   202,
+				ItemNo:           "SIM-SN-DEV",
+				ItemUnitID:       151,
+				UnitName:         "UNIT",
+				UnitRatio:        1,
+				Quantity:         1,
+				ManageSN:         true,
+				SerialNumberType: "UNIQUE",
+				Serials: []accurate.OpnameResultSerial{
+					{SerialNumber: "SN-SIM-003", Quantity: 1, ExpiredDate: "2027-12-31"},
+				},
+			},
+		},
+	}
+
+	out, err := p.SaveStockOpnameResult(ctx, input)
+	if err != nil || out.State != accurate.OpnameResultSaved || out.ID != 150 || out.Number != "OPR.00004" {
+		t.Fatalf("expected saved OPR.00004, got %+v err=%v", out, err)
+	}
+	if lastForm["param.orderId"] != "52" || lastForm["param.transDate"] != "05/12/2026" || lastForm["param.detailItem[0].detailSerialNumber[0].serialNumber.number"] != "SN-SIM-003" || lastForm["param.detailItem[0].detailSerialNumber[0].expiredDate"] != "31/12/2027" {
+		t.Fatalf("unexpected flat param.* payload: %+v", lastForm)
+	}
+
+	saveMode = "warning"
+	out, err = p.SaveStockOpnameResult(ctx, input)
+	if err != nil || out.State != accurate.OpnameResultRejected || !out.HasWarnings {
+		t.Fatalf("expected warning rejection, got %+v err=%v", out, err)
+	}
+
+	saveMode = "duplicate"
+	out, err = p.SaveStockOpnameResult(ctx, input)
+	if err != nil || out.State != accurate.OpnameResultUnknown {
+		t.Fatalf("expected unknown on duplicate uniqueDataNumber, got %+v err=%v", out, err)
+	}
+
+	saveMode = "error500"
+	out, err = p.SaveStockOpnameResult(ctx, input)
+	if err != nil || out.State != accurate.OpnameResultUnknown {
+		t.Fatalf("expected unknown on HTTP 500, got %+v err=%v", out, err)
+	}
+
+	found, err := p.FindStockOpnameResultByMarker(ctx, "[WB-OPN-7-999]")
+	if err != nil || found == nil || found.ID != 150 || !strings.Contains(found.Description, "[WB-OPN-7-999]") {
+		t.Fatalf("expected reconciled OPR.00004, got %+v err=%v", found, err)
 	}
 }
