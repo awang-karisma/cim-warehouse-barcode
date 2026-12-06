@@ -39,8 +39,10 @@ import {
   IconAlertCircle,
   IconCheck,
   IconCloudComputing,
+  IconDatabase,
   IconFileText,
   IconInfoCircle,
+  IconKey,
   IconLoader2,
   IconPencil,
   IconPlugConnected,
@@ -78,6 +80,28 @@ export const AccurateAccount: Component = () => {
 	const [accountDatabases, setAccountDatabases] = createSignal<AccurateDatabase[]>([]);
 	const [accountDetailStatus, setAccountDetailStatus] = createSignal<AccurateStatus>({ enabled: false, connected: false });
 	const [accountSessionLoading, setAccountSessionLoading] = createSignal(false);
+	const [connectDialogAccountID, setConnectDialogAccountID] = createSignal<number | null>(null);
+	const [connectDialogMode, setConnectDialogMode] = createSignal<'connect' | 'switch'>('connect');
+	const [selectingDatabaseID, setSelectingDatabaseID] = createSignal<number | null>(null);
+	const connectDialogAccount = createMemo(() => accountsResource()?.find((account) => account.id === connectDialogAccountID()) ?? null);
+	const connectDialogChallengeID = createMemo(() => {
+		const id = connectDialogAccountID();
+		return id == null ? null : pendingChallengeFor(id);
+	});
+	const connectDialogDatabases = createMemo(() => {
+		const id = connectDialogAccountID();
+		return id == null ? [] : databasesFor(id);
+	});
+	const connectDialogError = createMemo(() => {
+		const id = connectDialogAccountID();
+		return id == null ? null : errorFor(id);
+	});
+	const closeConnectDialog = () => {
+		if (accountSessionLoading()) return;
+		setConnectDialogAccountID(null);
+		setSelectingDatabaseID(null);
+		setOtp('');
+	};
 	const [workstationStatus, setWorkstationStatus] = createSignal<AccurateStatus>();
 	const [workstationLoading, setWorkstationLoading] = createSignal(true);
 	const [workstationError, setWorkstationError] = createSignal(false);
@@ -137,6 +161,13 @@ export const AccurateAccount: Component = () => {
 		return verificationLabel(verificationFor(account));
 	};
 	const canConnect = (account: AccurateAccountDTO) => account.enabled && verificationFor(account)?.state !== 'checking';
+	const hasDatabaseSession = (account: AccurateAccountDTO) => {
+		if (account.provider === 'official') return account.connected;
+		const verification = verificationFor(account);
+		if (verification?.state === 'checked') return !!verification.status?.connected && verification.status.sessionState === 'valid';
+		if (verification?.state === 'not_active') return account.enabled && account.connected;
+		return false;
+	};
   const clearFeedback = () => {
     setActionError(null);
     setActionSuccess(null);
@@ -228,7 +259,9 @@ export const AccurateAccount: Component = () => {
 		setAccountSessionLoading(false);
 		const account = accountsResource()?.find((candidate) => candidate.id === accountID);
 		const verification = account ? verificationFor(account) : undefined;
-		const current = account?.provider === 'official' ? statusFor(accountID) : verification?.status ?? { enabled: account?.enabled ?? false, connected: false, accountId: accountID };
+		const current = account?.provider === 'official'
+			? { ...statusFor(accountID), database: statusFor(accountID).database ?? account.database }
+			: verification?.status ?? { enabled: account?.enabled ?? false, connected: false, accountId: accountID, database: account?.database };
 		const connected = !!account && (account.provider === 'official' ? account.connected : effectiveConnected(account));
 		setAccountDetailStatus({ ...current, connected });
 		if (connected) {
@@ -238,45 +271,108 @@ export const AccurateAccount: Component = () => {
 	};
 	const connectSelectedAccount = async () => {
 		const accountID = selectedAccountID(); if (accountID == null) return;
-		const account = accountsResource()?.find((candidate) => candidate.id === accountID);
 		const generation = accountViewGeneration; clearFeedback(); setAccountSessionLoading(true);
 		try {
 			const ok = await handleLogin(otp().trim() || undefined, accountID);
-			if (!ok || generation !== accountViewGeneration || selectedAccountID() !== accountID) {
+			if (generation !== accountViewGeneration || selectedAccountID() !== accountID) return;
+			if (!ok) {
+				if (pendingChallengeFor(accountID)) {
+					setConnectDialogMode('connect');
+					setConnectDialogAccountID(accountID);
+					return;
+				}
+				setConnectDialogAccountID(null);
 				if (errorFor(accountID)) setActionError(errorFor(accountID));
 				return;
 			}
+			const dbs = databasesFor(accountID);
+			const currentStatus = statusFor(accountID);
+			if (!currentStatus.connected && dbs.length > 1) {
+				setOtp('');
+				setAccountDetailStatus(currentStatus);
+				setAccountDatabases(dbs);
+				await refetchAccounts();
+				if (generation !== accountViewGeneration || selectedAccountID() !== accountID) return;
+				setConnectDialogMode('connect');
+				setConnectDialogAccountID(accountID);
+				return;
+			}
+			setConnectDialogAccountID(null);
+			setOtp('');
+			await refetchAccounts();
+			if (generation !== accountViewGeneration || selectedAccountID() !== accountID) return;
 			// Re-read the refetched account so a first-time connect that made the
 			// account the workstation default (backend activation) shows online here.
 			const refreshedAccount = accountsResource()?.find((candidate) => candidate.id === accountID);
-			setOtp(''); setAccountDetailStatus(statusFor(accountID)); setAccountDatabases(databasesFor(accountID)); await refetchAccounts();
+			setAccountDetailStatus(statusFor(accountID)); setAccountDatabases(dbs);
 			await refreshWorkstation(refreshedAccount?.is_default === true);
 			if (refreshedAccount?.provider === 'web' && !refreshedAccount.is_default) setVerificationByAccount((all) => ({ ...all, [accountID]: { state: 'not_active' } }));
-		} catch (err) { if (generation === accountViewGeneration) setActionError(err instanceof Error ? err.message : t('common.unknownError')); }
+			const alias = currentStatus.database?.alias || dbs[0]?.alias;
+			setActionSuccess(alias ? t('accurate.connectedAs', { alias }) : t('accurate.connectedSuccess'));
+		} catch (err) {
+			if (generation === accountViewGeneration) {
+				setConnectDialogAccountID(null);
+				setActionError(err instanceof Error ? err.message : t('common.unknownError'));
+			}
+		}
 		finally { if (generation === accountViewGeneration) setAccountSessionLoading(false); }
 	};
 	const selectDatabaseForAccount = async (accountID: number, databaseID: number) => {
-		const generation = accountViewGeneration; setAccountSessionLoading(true);
+		const generation = accountViewGeneration;
+		setActionError(null);
+		setActionSuccess(null);
+		setAccountSessionLoading(true);
+		setSelectingDatabaseID(databaseID);
 		try {
 			if (await handleSelectDatabase(databaseID, accountID) && generation === accountViewGeneration && selectedAccountID() === accountID) {
+				const mode = connectDialogMode();
+				setConnectDialogAccountID(null);
+				await refetchAccounts();
+				if (generation !== accountViewGeneration || selectedAccountID() !== accountID) return;
 				// Re-read the refetched account: a first-time connect may have become
 				// the workstation default (auto-activated by the backend).
 				const refreshedAccount = accountsResource()?.find((candidate) => candidate.id === accountID);
-				setAccountDetailStatus(statusFor(accountID)); setAccountDatabases(databasesFor(accountID)); await refetchAccounts();
+				setAccountDetailStatus(statusFor(accountID)); setAccountDatabases(databasesFor(accountID));
 				await refreshWorkstation(refreshedAccount?.is_default === true);
 				if (refreshedAccount?.provider === 'web' && !refreshedAccount.is_default) setVerificationByAccount((all) => ({ ...all, [accountID]: { state: 'not_active' } }));
-			} else if (errorFor(accountID)) setActionError(errorFor(accountID));
-		} finally { if (generation === accountViewGeneration) setAccountSessionLoading(false); }
+				const chosenAlias = statusFor(accountID).database?.alias || databasesFor(accountID).find((db) => db.id === databaseID)?.alias;
+				setActionSuccess(mode === 'switch' ? t('accurate.databaseSwitched') : (chosenAlias ? t('accurate.connectedAs', { alias: chosenAlias }) : t('accurate.connectedSuccess')));
+			} else if (errorFor(accountID) && connectDialogAccountID() !== accountID) {
+				setActionError(errorFor(accountID));
+			}
+		} finally {
+			if (generation === accountViewGeneration) {
+				setAccountSessionLoading(false);
+				setSelectingDatabaseID(null);
+			}
+		}
+	};
+	const openDatabaseSwitcher = async (account: AccurateAccountDTO) => {
+		const generation = ++accountViewGeneration;
+		setSelectedAccountID(account.id);
+		clearFeedback();
+		setConnectDialogMode('switch');
+		setConnectDialogAccountID(account.id);
+		setAccountSessionLoading(true);
+		try {
+			const dbs = await refreshDatabases(account.id);
+			if (generation === accountViewGeneration && selectedAccountID() === account.id) {
+				setAccountDatabases(dbs);
+			}
+		} finally {
+			if (generation === accountViewGeneration) setAccountSessionLoading(false);
+		}
 	};
 	const disconnectSelectedAccount = async () => {
 		const accountID = selectedAccountID(); if (accountID == null) return;
-		const generation = accountViewGeneration; setAccountSessionLoading(true);
+		const generation = accountViewGeneration; clearFeedback(); setAccountSessionLoading(true);
 		try {
 			if (await handleLogout(accountID) && generation === accountViewGeneration && selectedAccountID() === accountID) {
 				setAccountDetailStatus(statusFor(accountID)); setAccountDatabases([]); await refetchAccounts();
 				const account = accountsResource()?.find((candidate) => candidate.id === accountID);
 				if (account?.provider === 'web') setVerificationByAccount((all) => ({ ...all, [accountID]: { state: 'checked', status: statusFor(accountID) } }));
 				await refreshWorkstation();
+				setActionSuccess(t('accurate.disconnectedSuccess'));
 			}
 			else if (errorFor(accountID)) setActionError(errorFor(accountID));
 		} finally { if (generation === accountViewGeneration) setAccountSessionLoading(false); }
@@ -357,9 +453,9 @@ export const AccurateAccount: Component = () => {
 								<For each={accountsResource()}>{(account) => <div class="rounded-md border border-border p-3 space-y-3">
 									<div><button type="button" class="font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void inspectAccount(account.id)}>{account.name}</button><div class="text-xs text-muted-foreground break-all">{account.email}</div></div>
 									<div class="flex flex-wrap items-center gap-2"><Badge variant="outline">{account.provider === 'web' ? t('accurate.providerWeb') : t('accurate.providerOfficial')}</Badge><Badge variant={account.enabled ? 'default' : 'secondary'}>{account.enabled ? t('accurate.enabled') : t('accurate.disabled')}</Badge><Show when={account.is_default}><Badge variant="outline">{t('accurate.activeWorkstationAccount')}</Badge></Show></div>
-									<p class="text-sm text-muted-foreground" role="status" aria-live="polite">{statusLabel(account)}{verificationFor(account)?.status?.verificationError ? ` — ${verificationFor(account)?.status?.verificationError}` : null}{effectiveConnected(account) && (verificationFor(account)?.status?.database?.alias || account.database?.alias) ? ` · ${verificationFor(account)?.status?.database?.alias || account.database?.alias}` : null}</p>
+									<p class="text-sm text-muted-foreground" role="status" aria-live="polite">{statusLabel(account)}{verificationFor(account)?.status?.verificationError ? ` — ${verificationFor(account)?.status?.verificationError}` : null}{hasDatabaseSession(account) && (verificationFor(account)?.status?.database?.alias || account.database?.alias) ? ` · ${verificationFor(account)?.status?.database?.alias || account.database?.alias}` : null}</p>
 									<Show when={account.provider === 'web' && (verificationFor(account)?.state === 'failed' || verificationFor(account)?.status?.sessionState === 'unverified')}><Button variant="outline" size="sm" onClick={() => void verifyAccount(account.id)}>{t('accurate.refreshStatus')}</Button></Show>
-									<div class="flex flex-wrap gap-2"><Show when={auth.hasPermission(effectiveConnected(account) ? 'accurate:delete' : 'accurate:create') && (effectiveConnected(account) || canConnect(account))}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')} disabled={!account.enabled || accountSessionLoading()} onClick={() => void toggleAccountSession(account)}><Show when={effectiveConnected(account)} fallback={<IconPlugConnected class="size-4" />}><IconPlugConnectedX class="size-4" /></Show></TooltipTrigger><TooltipContent>{effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')}</TooltipContent></Tooltip></Show><Show when={auth.hasPermission('accurate_account:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('common.edit')} onClick={() => openAccountDialog(account)}><IconPencil class="size-4" /></TooltipTrigger><TooltipContent>{t('common.edit')}</TooltipContent></Tooltip><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('accurate.useAccount')} disabled={!account.enabled || !account.connected || account.is_default || accountMutationID() === account.id || accountSessionLoading()} onClick={() => void activateAccount(account)}><IconCheck class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.useAccount')}</TooltipContent></Tooltip></Show><Show when={auth.hasPermission('accurate_account:delete')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="destructive" aria-label={t('accurate.deleteAccount')} onClick={() => setDeletingAccount(account)}><IconTrash class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.deleteAccount')}</TooltipContent></Tooltip></Show></div>
+									<div class="flex flex-wrap gap-2"><Show when={auth.hasPermission(effectiveConnected(account) ? 'accurate:delete' : 'accurate:create') && (effectiveConnected(account) || canConnect(account))}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')} disabled={!account.enabled || accountSessionLoading()} onClick={() => void toggleAccountSession(account)}><Show when={accountSessionLoading() && selectedAccountID() === account.id && connectDialogAccountID() == null} fallback={<Show when={effectiveConnected(account)} fallback={<IconPlugConnected class="size-4" />}><IconPlugConnectedX class="size-4" /></Show>}><IconLoader2 class="size-4 animate-spin" /></Show></TooltipTrigger><TooltipContent>{effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')}</TooltipContent></Tooltip></Show><Show when={account.enabled && hasDatabaseSession(account) && auth.hasPermission('accurate:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('accurate.switchDatabase')} disabled={accountSessionLoading()} onClick={() => void openDatabaseSwitcher(account)}><IconDatabase class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.switchDatabase')}</TooltipContent></Tooltip></Show><Show when={auth.hasPermission('accurate_account:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('common.edit')} onClick={() => openAccountDialog(account)}><IconPencil class="size-4" /></TooltipTrigger><TooltipContent>{t('common.edit')}</TooltipContent></Tooltip><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('accurate.useAccount')} disabled={!account.enabled || !account.connected || account.is_default || accountMutationID() === account.id || accountSessionLoading()} onClick={() => void activateAccount(account)}><IconCheck class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.useAccount')}</TooltipContent></Tooltip></Show><Show when={auth.hasPermission('accurate_account:delete')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="destructive" aria-label={t('accurate.deleteAccount')} onClick={() => setDeletingAccount(account)}><IconTrash class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.deleteAccount')}</TooltipContent></Tooltip></Show></div>
 								</div>}</For>
 							</div>
 							<div class="hidden sm:block">
@@ -370,9 +466,10 @@ export const AccurateAccount: Component = () => {
 						<TableCell><button type="button" class="text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void inspectAccount(account.id)}>{account.name}</button><div class="text-xs text-muted-foreground">{account.email}</div></TableCell>
 										<TableCell>{account.provider === 'web' ? t('accurate.providerWeb') : t('accurate.providerOfficial')}</TableCell>
 										<TableCell><Badge variant={account.enabled ? 'default' : 'secondary'}>{account.enabled ? t('accurate.enabled') : t('accurate.disabled')}</Badge></TableCell>
-										<TableCell><span role="status" aria-live="polite">{statusLabel(account)}</span>{verificationFor(account)?.status?.verificationError ? ` — ${verificationFor(account)?.status?.verificationError}` : null}{effectiveConnected(account) ? ` · ${verificationFor(account)?.status?.database?.alias || account.database?.alias || t('accurate.connected')}` : null}{account.is_default && <Badge class="ml-2" variant="outline">{t('accurate.activeWorkstationAccount')}</Badge>}<Show when={account.provider === 'web' && (verificationFor(account)?.state === 'failed' || verificationFor(account)?.status?.sessionState === 'unverified')}><Button variant="outline" size="sm" onClick={() => void verifyAccount(account.id)}>{t('accurate.refreshStatus')}</Button></Show></TableCell>
+										<TableCell><span role="status" aria-live="polite">{statusLabel(account)}</span>{verificationFor(account)?.status?.verificationError ? ` — ${verificationFor(account)?.status?.verificationError}` : null}{hasDatabaseSession(account) ? ` · ${verificationFor(account)?.status?.database?.alias || account.database?.alias || t('accurate.connected')}` : null}{account.is_default && <Badge class="ml-2" variant="outline">{t('accurate.activeWorkstationAccount')}</Badge>}<Show when={account.provider === 'web' && (verificationFor(account)?.state === 'failed' || verificationFor(account)?.status?.sessionState === 'unverified')}><Button variant="outline" size="sm" onClick={() => void verifyAccount(account.id)}>{t('accurate.refreshStatus')}</Button></Show></TableCell>
 										<TableCell class="text-right"><div class="flex justify-end gap-2">
-											<Show when={auth.hasPermission(effectiveConnected(account) ? 'accurate:delete' : 'accurate:create') && (effectiveConnected(account) || canConnect(account))}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')} disabled={!account.enabled || accountSessionLoading()} onClick={() => void toggleAccountSession(account)}><Show when={effectiveConnected(account)} fallback={<IconPlugConnected class="size-4" />}><IconPlugConnectedX class="size-4" /></Show></TooltipTrigger><TooltipContent>{effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')}</TooltipContent></Tooltip></Show>
+											<Show when={auth.hasPermission(effectiveConnected(account) ? 'accurate:delete' : 'accurate:create') && (effectiveConnected(account) || canConnect(account))}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')} disabled={!account.enabled || accountSessionLoading()} onClick={() => void toggleAccountSession(account)}><Show when={accountSessionLoading() && selectedAccountID() === account.id && connectDialogAccountID() == null} fallback={<Show when={effectiveConnected(account)} fallback={<IconPlugConnected class="size-4" />}><IconPlugConnectedX class="size-4" /></Show>}><IconLoader2 class="size-4 animate-spin" /></Show></TooltipTrigger><TooltipContent>{effectiveConnected(account) ? t('accurate.disconnectBtn') : t('accurate.connectBtn')}</TooltipContent></Tooltip></Show>
+											<Show when={account.enabled && hasDatabaseSession(account) && auth.hasPermission('accurate:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('accurate.switchDatabase')} disabled={accountSessionLoading()} onClick={() => void openDatabaseSwitcher(account)}><IconDatabase class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.switchDatabase')}</TooltipContent></Tooltip></Show>
 											<Show when={auth.hasPermission('accurate_account:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('common.edit')} onClick={() => openAccountDialog(account)}><IconPencil class="size-4" /></TooltipTrigger><TooltipContent>{t('common.edit')}</TooltipContent></Tooltip></Show>
 											<Show when={auth.hasPermission('accurate_account:update')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="outline" aria-label={t('accurate.useAccount')} disabled={!account.enabled || !account.connected || account.is_default || accountMutationID() === account.id || accountSessionLoading()} onClick={() => void activateAccount(account)}><IconCheck class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.useAccount')}</TooltipContent></Tooltip></Show>
 											<Show when={auth.hasPermission('accurate_account:delete')}><Tooltip><TooltipTrigger as={Button} size="icon" variant="destructive" aria-label={t('accurate.deleteAccount')} onClick={() => setDeletingAccount(account)}><IconTrash class="size-4" /></TooltipTrigger><TooltipContent>{t('accurate.deleteAccount')}</TooltipContent></Tooltip></Show>
@@ -407,6 +504,157 @@ export const AccurateAccount: Component = () => {
 			<AlertDialogContent><AlertDialogTitle>{t('accurate.deleteAccount')}</AlertDialogTitle><AlertDialogDescription>{t('accurate.deleteAccountWarning', { name: deletingAccount()?.name || '' })}</AlertDialogDescription><AlertDialogFooter><Button variant="outline" onClick={() => setDeletingAccount(null)}>{t('common.cancel')}</Button><Button variant="destructive" disabled={accountMutationID() !== null} onClick={() => void confirmDeleteAccount()}>{t('accurate.deleteAccount')}</Button></AlertDialogFooter></AlertDialogContent>
 		</AlertDialog>
 
+		<Dialog open={connectDialogAccountID() !== null} onOpenChange={(open) => { if (!open) closeConnectDialog(); }}>
+			<DialogContent class="sm:max-w-md">
+				<DialogHeader>
+					<DialogTitle class="flex items-center gap-2 text-base">
+						<Show when={connectDialogChallengeID()} fallback={<IconDatabase class="size-5 text-primary" />}>
+							<IconKey class="size-5 text-amber-500" />
+						</Show>
+						<span>
+							{connectDialogChallengeID()
+								? t('accurate.totpTitle')
+								: connectDialogMode() === 'switch'
+								? t('accurate.switchDatabase')
+								: t('accurate.selectDatabase')}
+						</span>
+					</DialogTitle>
+					<DialogDescription>
+						{connectDialogChallengeID()
+							? t('accurate.totpDesc')
+							: connectDialogMode() === 'switch'
+							? t('accurate.selectDatabaseDesc')
+							: t('accurate.selectDatabasePrompt')}
+					</DialogDescription>
+					<Show when={connectDialogAccount()}>
+						{(account) => (
+							<p class="mt-1 text-xs text-muted-foreground">
+								{account().name}{account().email ? ` · ${account().email}` : ''}
+							</p>
+						)}
+					</Show>
+				</DialogHeader>
+
+				<Show when={connectDialogError()}>
+					{(err) => (
+						<Alert variant="destructive">
+							<IconAlertCircle class="size-4" />
+							<AlertTitle>{t('common.error')}</AlertTitle>
+							<AlertDescription class="text-xs">{err()}</AlertDescription>
+						</Alert>
+					)}
+				</Show>
+
+				<Show
+					when={connectDialogChallengeID()}
+					fallback={
+						<div class="space-y-3 py-2">
+							<Show
+								when={!accountSessionLoading() || connectDialogDatabases().length > 0}
+								fallback={
+									<div class="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+										<IconLoader2 class="size-4 animate-spin" />
+										<span>{t('accurate.loadingDatabases')}</span>
+									</div>
+								}
+							>
+								<Show
+									when={connectDialogDatabases().length > 0}
+									fallback={<p class="py-4 text-center text-sm text-muted-foreground">{t('accurate.noDatabases')}</p>}
+								>
+									<div class="max-h-64 overflow-y-auto space-y-2 pr-1">
+										<For each={connectDialogDatabases()}>
+											{(db) => {
+												const currentDBID = () => {
+													const acc = connectDialogAccount();
+													if (!acc) return undefined;
+													return verificationFor(acc)?.status?.database?.id ?? statusFor(acc.id).database?.id ?? acc.database?.id;
+												};
+												const isCurrent = () => connectDialogMode() === 'switch' && currentDBID() === db.id;
+												const isSelectingThis = () => accountSessionLoading() && selectingDatabaseID() === db.id;
+												return (
+													<button
+														type="button"
+														disabled={accountSessionLoading() || isCurrent()}
+														onClick={() => {
+															const id = connectDialogAccountID();
+															if (id != null) void selectDatabaseForAccount(id, db.id);
+														}}
+														class={`w-full text-left p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 group ${
+															isCurrent()
+																? 'bg-primary/10 border-primary'
+																: 'bg-card hover:bg-accent hover:text-accent-foreground disabled:opacity-60'
+														}`}
+													>
+														<div class="min-w-0">
+															<div class="font-medium text-xs text-foreground flex items-center gap-2">
+																<span class="truncate">{db.alias || t('barcode.databaseFallback', { id: db.id })}</span>
+																<Show when={isCurrent()}>
+																	<Badge variant="outline" class="text-[10px] shrink-0">{t('accurate.currentDatabase')}</Badge>
+																</Show>
+															</div>
+															<div class="text-[10px] text-muted-foreground truncate mt-0.5">
+																ID: {db.id}{db.host ? ` • ${db.host}` : ''}
+															</div>
+														</div>
+														<Show
+															when={isSelectingThis()}
+															fallback={<IconDatabase class="size-4 shrink-0 text-muted-foreground group-hover:text-primary transition-colors" />}
+														>
+															<IconLoader2 class="size-4 shrink-0 animate-spin text-primary" />
+														</Show>
+													</button>
+												);
+											}}
+										</For>
+									</div>
+								</Show>
+							</Show>
+							<DialogFooter class="sm:justify-end pt-2">
+								<Button type="button" variant="outline" disabled={accountSessionLoading()} onClick={closeConnectDialog}>
+									{t('common.cancel')}
+								</Button>
+							</DialogFooter>
+						</div>
+					}
+				>
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							void connectSelectedAccount();
+						}}
+						class="space-y-4 py-2"
+					>
+						<div class="space-y-2">
+							<label class="text-xs font-semibold text-foreground">{t('accurate.totpTitle')}</label>
+							<input
+								type="text"
+								inputmode="numeric"
+								autocomplete="one-time-code"
+								required
+								maxLength={6}
+								value={otp()}
+								onInput={(e) => setOtp(e.currentTarget.value)}
+								placeholder={t('accurate.totpPlaceholder')}
+								class="w-full text-center font-mono text-lg tracking-widest px-3 py-2 border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary"
+							/>
+						</div>
+						<DialogFooter class="sm:justify-end gap-2 pt-2">
+							<Button type="button" variant="outline" disabled={accountSessionLoading()} onClick={closeConnectDialog}>
+								{t('common.cancel')}
+							</Button>
+							<Button type="submit" disabled={accountSessionLoading() || otp().trim().length < 6}>
+								<Show when={accountSessionLoading()}>
+									<IconLoader2 class="mr-2 size-4 animate-spin" />
+								</Show>
+								{accountSessionLoading() ? t('accurate.verifying') : t('accurate.verifyContinue')}
+							</Button>
+						</DialogFooter>
+					</form>
+				</Show>
+			</DialogContent>
+		</Dialog>
+
 
 
 		<Show when={accountDetailStatus().connected}>
@@ -418,7 +666,11 @@ export const AccurateAccount: Component = () => {
                 <IconFileText class="size-4 text-primary" />
                 <span>{t('accurate.documentSources')}</span>
               </CardTitle>
-              <CardDescription class="text-xs">{t('accurate.documentSourcesDesc')}</CardDescription>
+              <CardDescription class="text-xs">
+                {selectedAccount()
+                  ? `${selectedAccount()!.name}${accountDetailStatus().database?.alias ? ` · ${accountDetailStatus().database?.alias}` : ''} — ${t('accurate.documentSourcesDesc')}`
+                  : t('accurate.documentSourcesDesc')}
+              </CardDescription>
             </CardHeader>
             <CardContent class="p-0">
               <DataTable>

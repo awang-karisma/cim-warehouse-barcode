@@ -68,8 +68,10 @@ function invalidateStatusRequest(accountId: number): number {
 	return token;
 }
 function applyStatus(accountId: number, status: AccurateStatus, explicitValidation = false) {
-	const cleared = status.sessionState === 'expired' || status.sessionState === 'disconnected'
-		|| explicitValidation && status.sessionState === 'unverified';
+	const previous = statusFor(accountId);
+	const cleared = status.sessionState === 'expired'
+		|| (status.sessionState === 'disconnected' && previous.connected)
+		|| (explicitValidation && status.sessionState === 'unverified');
 	patchAccount(accountId, { status, ...(cleared ? { databases: [], pendingChallengeId: null } : {}) });
 }
 function applyMetadata(accountId: number, metadata: AccurateStatus) {
@@ -173,9 +175,18 @@ export async function handleLogin(otpParam?: string, requestedAccountID?: number
     if (res.status === ACCURATE_LOGIN_STATUS.MFA_REQUIRED && res.challengeId) { setPendingChallengeFor(accountID, res.challengeId); return false; }
     setPendingChallengeFor(accountID, null);
     const databases = await api.getAccurateDatabases(accountID);
+    if (databases.length === 1) {
+      setDatabases(accountID, databases);
+      return await handleSelectDatabase(databases[0].id, accountID);
+    }
+    if (databases.length === 0) {
+      await refreshStatus(accountID);
+      setDatabases(accountID, []);
+      setError(accountID, 'No accessible Accurate databases found for this account.');
+      return false;
+    }
+    await refreshStatus(accountID);
     setDatabases(accountID, databases);
-    if (databases.length === 1) await handleSelectDatabase(databases[0].id, accountID);
-    else await refreshStatus(accountID);
     return true;
   } catch (err) {
 	if (submittedChallengeID != null && pendingChallengeFor(accountID) === submittedChallengeID) {
@@ -200,7 +211,10 @@ export async function handleSelectDatabase(databaseID: number, requestedAccountI
   try {
     const result = await api.selectAccurateDatabase({ id: databaseID }, accountID);
 		invalidateStatusRequest(accountID);
-    if (!result.success) return false;
+    if (!result.success) {
+      setError(accountID, 'Failed to select database');
+      return false;
+    }
     await refreshStatus(accountID);
     if (accountID === activeAccountID()) setIsLoginModalOpen(false);
     return true;

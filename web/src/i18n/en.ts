@@ -451,6 +451,8 @@ export const dict = {
     "switchBtn": "Switch",
     "selectDatabase": "Select Database",
     "selectDatabaseDesc": "Choose a database to establish your session",
+    "selectDatabasePrompt": "Multiple databases are available for this account. Select the database you want to use before proceeding.",
+    "selectDatabaseStep": "Select a database to continue",
     "selectBtn": "Select",
     "connectedAs": "Connected to {{alias}}",
 		"integrationDisabled": "No Accurate account is selected. Ask an account administrator to add and activate an account.",

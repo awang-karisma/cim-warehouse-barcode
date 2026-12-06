@@ -450,6 +450,8 @@ export const dict: RawDictionary = {
     "switchBtn": "Pilih",
     "selectDatabase": "Pilih Database",
     "selectDatabaseDesc": "Pilih database untuk membuat sesi aktif",
+    "selectDatabasePrompt": "Tersedia beberapa database untuk akun ini. Pilih database yang ingin digunakan sebelum melanjutkan.",
+    "selectDatabaseStep": "Pilih database untuk melanjutkan",
     "selectBtn": "Pilih",
     "connectedAs": "Terhubung ke {{alias}}",
 		"integrationDisabled": "Belum ada akun Accurate yang dipilih. Minta administrator akun menambahkan dan mengaktifkan akun.",
