@@ -91,6 +91,10 @@ func TestDisableClearsDefaultAndAccountSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	account.Name = "Official Updated"
+	if err = st.UpdateAccurateAccount(ctx, *account); err != nil {
+		t.Fatal(err)
+	}
 	account.Enabled = false
 	if err = st.UpdateAccurateAccountAndSession(ctx, *account); err != nil {
 		t.Fatal(err)

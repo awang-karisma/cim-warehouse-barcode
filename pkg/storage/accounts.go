@@ -138,8 +138,10 @@ func (s *Storage) updateAccurateAccount(ctx context.Context, a AccurateAccount, 
 		return e
 	}
 	defer tx.Rollback()
-	clearDefault := !a.Enabled
-	res, e := tx.ExecContext(ctx, s.rebind(`UPDATE accurate_accounts SET name=?,enabled=?,email=?,password_encrypted=?,api_token_encrypted=?,signature_secret_encrypted=?,is_default=CASE WHEN ? THEN 0 ELSE is_default END,device_id=CASE WHEN ? THEN '' ELSE device_id END,cookies=CASE WHEN ? THEN '[]' ELSE cookies END,tenant=CASE WHEN ? THEN '' ELSE tenant END,official_session=CASE WHEN ? THEN '' ELSE official_session END,updated_at=CURRENT_TIMESTAMP WHERE id=?`), strings.TrimSpace(a.Name), a.Enabled, a.Email, a.Password, a.APIToken, a.SignatureSecret, clearDefault, clearSession, clearSession, clearSession, clearSession, a.ID)
+	enabled := boolToInt(a.Enabled)
+	clearDefault := boolToInt(!a.Enabled)
+	clearSessionInt := boolToInt(clearSession)
+	res, e := tx.ExecContext(ctx, s.rebind(`UPDATE accurate_accounts SET name=?,enabled=?,email=?,password_encrypted=?,api_token_encrypted=?,signature_secret_encrypted=?,is_default=CASE WHEN ?=1 THEN 0 ELSE is_default END,device_id=CASE WHEN ?=1 THEN '' ELSE device_id END,cookies=CASE WHEN ?=1 THEN '[]' ELSE cookies END,tenant=CASE WHEN ?=1 THEN '' ELSE tenant END,official_session=CASE WHEN ?=1 THEN '' ELSE official_session END,updated_at=CURRENT_TIMESTAMP WHERE id=?`), strings.TrimSpace(a.Name), enabled, a.Email, a.Password, a.APIToken, a.SignatureSecret, clearDefault, clearSessionInt, clearSessionInt, clearSessionInt, clearSessionInt, a.ID)
 	if e != nil {
 		return e
 	}

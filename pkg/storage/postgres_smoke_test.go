@@ -94,6 +94,12 @@ func TestPostgresCRUDSmoke(t *testing.T) {
 	if _, err := store.GetAccurateAccount(ctx, accountID); err != nil {
 		t.Fatalf("GetAccurateAccount: %v", err)
 	}
+	if err := store.UpdateAccurateAccount(ctx, storage.AccurateAccount{ID: accountID, Name: "postgres-smoke-account-updated", Enabled: true, Email: "updated@example.test"}); err != nil {
+		t.Fatalf("UpdateAccurateAccount: %v", err)
+	}
+	if err := store.UpdateAccurateAccountAndSession(ctx, storage.AccurateAccount{ID: accountID, Name: "postgres-smoke-account-disabled", Enabled: false, Email: "updated@example.test"}); err != nil {
+		t.Fatalf("UpdateAccurateAccountAndSession: %v", err)
+	}
 	if _, err := store.GetPageDesignByID(ctx, designID); err != nil {
 		t.Fatalf("GetPageDesignByID: %v", err)
 	}
